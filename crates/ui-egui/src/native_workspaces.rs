@@ -196,15 +196,38 @@ pub fn switch(app: &mut CadApp, mode: Mode) {
     app.ui.show_toolsets = mode == Mode::Original && app.ui.native_workspaces.original_toolsets;
 }
 
+pub fn restore(app: &mut CadApp, value: &serde_json::Value) {
+    app.ui.native_workspaces = Preferences::read(value);
+    if app.ui.native_workspaces.mode != Mode::Original {
+        app.ui.show_toolsets = false;
+    }
+}
+
 fn can_start(app: &CadApp) -> bool {
-    !app.ui.start_tab && !app.session.docs.is_empty() && !app.session.prompting() && app.cmd.buffer.trim().is_empty()
+    !app.ui.start_tab
+        && !app.session.docs.is_empty()
+        && !app.session.prompting()
+        && !app.session.lisp_running()
+        && app.cmd.buffer.is_empty()
+        && !app.ui.native_workspaces.editor_open
+        && app.ui.dialog.is_none()
+        && app.pending_pick.is_none()
+        && app.closing.is_none()
+        && app.save_loss.is_none()
+        && app.save_changed.is_none()
+        && app.hatch_dlg.is_none()
+        && app.array_dlg.is_none()
 }
 
 fn activate(app: &mut CadApp, command: &str) {
     if can_start(app) {
         // The native command-line path resolves built-ins, aliases, UI dialogs and loaded
         // c: LISP commands. Never send command text as an answer to an active prompt.
-        let _ = app.cmdline_or(command, None);
+        if known(command) {
+            app.start(command);
+        } else {
+            let _ = app.cmdline_or(command, None);
+        }
     }
 }
 
@@ -215,10 +238,20 @@ const VIEW: &[Tool] = &[
     (Icon::ZoomWindow, "zoom.window", "Zoom Window"),
     (Icon::Pan, "pan", "Pan"),
     (Icon::Orbit, "3dorbit", "Orbit"),
-    (Icon::Properties, "ui.toggle.palettes", "Properties"),
+    (Icon::Properties, "ui.panel.properties", "Properties"),
     (Icon::Layers, "ui.dialog.layers", "Layers"),
     (Icon::Measure, "dist", "Measure Distance"),
     (Icon::Area, "area", "Area"),
+];
+const LAYERS: &[Tool] = &[
+    (Icon::LayerProps, "ui.dialog.layers", "Layer Properties"),
+    (Icon::MakeCurrent, "laymcur", "Make Current"),
+    (Icon::LayerMatch, "laymch", "Match Layer"),
+    (Icon::LayerIso, "layiso", "Isolate"),
+    (Icon::LayerOff, "layoff", "Layer Off"),
+    (Icon::LayerFreeze, "layfrz", "Freeze"),
+    (Icon::LayerLock, "laylck", "Lock"),
+    (Icon::Unlock, "layulk", "Unlock"),
 ];
 const MANAGE: &[Tool] = &[
     (Icon::Gear, "audit", "Audit"),
@@ -231,19 +264,24 @@ fn known(command: &str) -> bool {
     cadcraft_engine::find_command(command).is_some() || crate::menus::is_ui_command(command)
 }
 
+fn labelled_icon(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> bool {
+    ui.allocate_ui_with_layout(egui::vec2(84.0, 52.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.set_width(84.0);
+        let clicked = icons::button(ui, icon, 29.0, tip, false).clicked();
+        let label_clicked = ui.add(egui::Label::new(egui::RichText::new(label).small()).truncate().sense(egui::Sense::click()))
+            .on_hover_text(tip).clicked();
+        clicked || label_clicked
+    }).inner
+}
+
 fn tool(ui: &mut Ui, item: &Tool, labelled: bool, ready: bool) -> bool {
     let (icon, command, label) = *item;
-    let available = known(command);
+    let available = command == "appload" || known(command);
     let tip = format!("{label} ({command})");
     ui.add_enabled_ui(ready && available, |ui| {
         let mut clicked = false;
         if labelled {
-            ui.vertical_centered(|ui| {
-                clicked = icons::button(ui, icon, 29.0, &tip, false).clicked();
-                if ui.small(label).clicked() {
-                    clicked = true;
-                }
-            });
+            clicked = labelled_icon(ui, icon, label, &tip);
         } else {
             clicked = icons::button(ui, icon, 26.0, &tip, false).clicked();
         }
@@ -265,11 +303,7 @@ fn custom(ui: &mut Ui, buttons: &[CommandButton], labelled: bool, ready: bool, c
             let tip = format!("{} ({})", item.label, item.command);
             let hit = ui.add_enabled_ui(ready && item.valid(), |ui| {
                 if labelled {
-                    ui.vertical_centered(|ui| {
-                        let hit = icons::button(ui, item.picture.icon(), 29.0, &tip, false).clicked();
-                        ui.small(&item.label);
-                        hit
-                    }).inner
+                    labelled_icon(ui, item.picture.icon(), &item.label, &tip)
                 } else {
                     icons::button(ui, item.picture.icon(), 26.0, &tip, false).clicked()
                 }
@@ -288,7 +322,7 @@ pub fn top(app: &mut CadApp, ui: &mut Ui) {
     let mut mode = app.ui.native_workspaces.mode;
     let mut clicked = None;
     let chrome = Tokens::get().chrome;
-    egui::Panel::top("cc_native_workspace_switch").exact_size(34.0).resizable(false)
+    egui::Panel::top("cc_native_workspace_switch").exact_size(40.0).resizable(false)
         .frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label("Workspace:");
@@ -310,7 +344,7 @@ pub fn top(app: &mut CadApp, ui: &mut Ui) {
         });
     switch(app, mode);
     if mode == Mode::Classic {
-        egui::Panel::top("cc_native_classic_top").exact_size(34.0).resizable(false)
+        egui::Panel::top("cc_native_classic_top").exact_size(40.0).resizable(false)
             .frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| {
                 egui::ScrollArea::horizontal().id_salt("cc_classic_annotation").show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -321,12 +355,14 @@ pub fn top(app: &mut CadApp, ui: &mut Ui) {
                                 ui.separator();
                             }
                         }
+                        tools(ui, LAYERS, false, ready, &mut clicked);
+                        ui.separator();
                         tools(ui, VIEW, false, ready, &mut clicked);
                     });
                 });
             });
     } else if mode == Mode::Ribbon {
-        egui::Panel::top("cc_native_ribbon").exact_size(112.0).resizable(false)
+        egui::Panel::top("cc_native_ribbon").exact_size(118.0).resizable(false)
             .frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for tab in Tab::ALL {
@@ -355,6 +391,12 @@ pub fn top(app: &mut CadApp, ui: &mut Ui) {
                                     });
                                     ui.separator();
                                 }
+                            }
+                            if tab == Tab::Home {
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| tools(ui, LAYERS, true, ready, &mut clicked));
+                                    ui.small("Layers");
+                                });
                             }
                         }
                     });
@@ -416,7 +458,7 @@ pub fn editor(app: &mut CadApp, ctx: &egui::Context) {
     egui::Window::new("Customize My Tools").id(egui::Id::new("cc_native_tools_editor"))
         .open(&mut open).default_width(590.0).show(ctx, |ui| {
             ui.label("Enter a single CAD command or a loaded AutoLISP command name. No macros or arguments.");
-            ui.small("Changes are saved automatically. Invalid entries are disabled and are not retained on restart.");
+            ui.small("Changes are saved with CADCraft preferences. Invalid entries are disabled and are not retained on restart.");
             let mut remove = None;
             let mut swap = None;
             let len = buttons.len();
@@ -500,6 +542,20 @@ mod tests {
         assert!(!app.ui.show_toolsets);
         switch(&mut app, Mode::Original);
         assert!(app.ui.show_toolsets);
+    }
+
+    #[test]
+    fn restores_workspace_through_host_preferences() {
+        let mut a = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        switch(&mut a, Mode::Ribbon);
+        a.ui.native_workspaces.buttons.push(CommandButton::new("Custom", "MYLISP", Picture::Tool));
+        let mut b = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        b.load_prefs(&a.prefs_json());
+        assert_eq!(b.ui.native_workspaces.mode, Mode::Ribbon);
+        assert_eq!(b.ui.native_workspaces.buttons, a.ui.native_workspaces.buttons);
+        assert!(!b.ui.show_toolsets);
+        switch(&mut b, Mode::Original);
+        assert!(b.ui.show_toolsets);
     }
 
     #[test]
