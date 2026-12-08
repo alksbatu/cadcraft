@@ -65,6 +65,7 @@ pub mod keys;
 pub mod layers;
 pub mod managers;
 pub mod menus;
+pub mod native_workspaces;
 pub mod modal;
 pub mod opening;
 pub mod options;
@@ -112,6 +113,7 @@ pub struct UiState {
 
     pub interface_language: i18n::Preference,
     pub show_toolsets: bool,
+    pub native_workspaces: native_workspaces::Preferences,
     pub show_palettes: bool,
     pub show_toolbar: bool,
     pub show_file_tabs: bool,
@@ -214,6 +216,7 @@ impl Default for UiState {
 
             interface_language: i18n::Preference::default(),
             show_toolsets: true,
+            native_workspaces: Default::default(),
             show_palettes: true,
             show_toolbar: true,
             show_file_tabs: true,
@@ -805,6 +808,7 @@ impl CadApp {
             "saveFormat": self.ui.save_format.as_str(),
             "saveVersion": self.ui.save_version,
             "quickcalc": self.quickcalc.prefs(),
+            "nativeWorkspaces": self.ui.native_workspaces,
         });
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
@@ -830,6 +834,9 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        if let Some(prefs) = v.get("nativeWorkspaces") {
+            native_workspaces::restore(self, prefs);
+        }
         if let Some(patterns) = v["hatchPatterns"].as_object() {
             for (name, text) in patterns {
                 if let Some(text) = text.as_str()
@@ -1330,6 +1337,9 @@ impl CadApp {
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
         }
+        if native_workspaces::EXPERIMENTAL_BUILD {
+            native_workspaces::top(self, ui);
+        }
         if self.ui.show_status_bar {
             chrome::status_bar(self, ui);
         }
@@ -1337,8 +1347,11 @@ impl CadApp {
             chrome::file_tabs(self, ui);
         }
         let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
-        if has_doc && !self.ui.show_toolsets {
+        if has_doc && !self.ui.show_toolsets && self.ui.native_workspaces.mode == native_workspaces::Mode::Original {
             palettes::toolsets_strip(self, ui);
+        }
+        if native_workspaces::EXPERIMENTAL_BUILD {
+            native_workspaces::sides(self, ui);
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
             if has_doc {
@@ -1348,6 +1361,9 @@ impl CadApp {
                 chrome::start_page(self, ui);
             }
         });
+        if native_workspaces::EXPERIMENTAL_BUILD {
+            native_workspaces::editor(self, ui.ctx());
+        }
         self.opening.show(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, ui.ctx());
