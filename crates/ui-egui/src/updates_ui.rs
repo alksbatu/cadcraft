@@ -37,6 +37,10 @@ impl CadApp {
 
 /// Help ▸ Check for Updates…: check now, and show the result when there is nothing newer.
 pub fn check_now(app: &mut CadApp) {
+    if crate::native_workspaces::EXPERIMENTAL_BUILD {
+        app.session.echo("Updates are disabled in the workspace experiment.".to_owned());
+        return;
+    }
     app.updates_rt.check_requested = true;
     app.updates_rt.result_echoed = false;
 }
