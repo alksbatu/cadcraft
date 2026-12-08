@@ -570,7 +570,7 @@ fn main() -> eframe::Result {
     // The update helper relaunches this binary after a self-update; it runs and exits here. A
     // nightly build is updated by the Launcher only, so it never finishes a stable helper.
     #[cfg(not(target_arch = "wasm32"))]
-    if !is_nightly()
+    if !cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD && !is_nightly()
         && let Some(done) = craft_update::self_update::finish(&cadcraft_ui_egui::UPDATE_APP, &arguments)
     {
         if let Err(e) = done {
@@ -583,12 +583,18 @@ fn main() -> eframe::Result {
     // repeated flag, a missing or bad value, a bad CADCRAFT_CONTROL_PORT) names the argument on
     // standard error and exits 2 before the window opens.
     let launch = launch_args::parse(launch_args::command(), arguments).unwrap_or_else(|e| e.exit());
-    let vars = env::Env::read();
+    let mut vars = env::Env::read();
+    if cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD {
+        let root = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("CADCraftData"))).expect("experimental settings directory");
+        portable::probe(&root).expect("Extract the experimental build to a writable folder");
+        vars.portable_storage_file = Some(root.join("app.ron"));
+        vars.config_dir = Some(root);
+    }
     let (control_port, sample, files) = (launch.control, launch.sample, launch.files);
     // A nightly launch accepts no control server: the inherited CADCRAFT_CONTROL_PORT and the
     // Launcher's agent link belong to the stable app, and a second unauthenticated surface over
     // the nightly profile is not part of the protocol.
-    let control_port = if is_nightly() {
+    let control_port = if cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD { None } else if is_nightly() {
         if control_port.is_some() {
             eprintln!("CADCraft Nightly: the control server is off in this channel; the option is ignored");
         }
@@ -611,7 +617,7 @@ fn main() -> eframe::Result {
     // A launch that only names files hands them to the CADCraft already running and exits.
     let handed = single_instance::absolute(&files);
     let may_hand_off = handed.is_some() && !launch.new_window && !files.is_empty() && control_port.is_none() && !sample;
-    let instance = match single_instance::claim(handed.as_deref().unwrap_or_default(), may_hand_off, launch_profile::current().root()) {
+    let instance = match if cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD { single_instance::Claim::Alone } else { single_instance::claim(handed.as_deref().unwrap_or_default(), may_hand_off, launch_profile::current().root()) } {
         single_instance::Claim::HandedOff => return Ok(()),
         single_instance::Claim::Primary(server) => Some(server),
         single_instance::Claim::Alone => None,
@@ -708,7 +714,7 @@ fn main() -> eframe::Result {
     // Each attempt at starting the graphics sets its backends, adapter and stencil buffer, and a
     // failed one is followed by the next (see renderer.rs).
     let result = renderer::run_native(
-        os_window::name_for(os_window::identity()),
+        if cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD { "CADCraft Workspace Experiment" } else { os_window::name_for(os_window::identity()) },
         options,
         vars.stencil,
         Box::new(move |cc, started| {
@@ -770,7 +776,7 @@ fn main() -> eframe::Result {
             if let Some(dir) = &vars.config_dir {
                 app.enable_autosave(&dir.join("autosave"));
                 // A nightly build is updated by the Launcher, never by the app's own update check.
-                if !is_nightly() {
+                if !cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD && !is_nightly() {
                     app.enable_update_check();
                 }
                 // Startup LISP (acad.lsp, acaddoc.lsp) is read from `<settings>/support`; the
@@ -794,7 +800,9 @@ fn main() -> eframe::Result {
                 let rx = control_server::start(port, cc.egui_ctx.clone());
                 app = app.with_control(rx);
             }
-            app.agents = agents(control_port, vars.config_dir.clone(), &cc.egui_ctx);
+            if !cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD {
+                app.agents = agents(control_port, vars.config_dir.clone(), &cc.egui_ctx);
+            }
             if sample {
                 let _ = app.run("ui.sample", serde_json::json!({}));
             }
