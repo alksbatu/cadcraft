@@ -1,0 +1,87 @@
+name: Native Workspaces - Windows portable test
+
+on:
+  push:
+    branches:
+      - experiment/native-workspaces-v1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-workspaces-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    if: github.ref == 'refs/heads/experiment/native-workspaces-v1'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      CADCRAFT_WORKSPACE_EXPERIMENT: "1"
+      CADCRAFT_BUILD_SHA: ${{ github.sha }}
+      CADCRAFT_REQUIRE_WINRES: "1"
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - name: Check out experiment
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc +1.95.0 --version
+          cargo +1.95.0 --version
+
+      - name: Verify workspace tests
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib native_workspaces::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build unsigned desktop executable
+        shell: pwsh
+        run: |
+          cargo +1.95.0 build --locked --release -p cadcraft --bin cadcraft
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package portable test build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = 'dist/CADCraft-Workspace-Experiment'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item target/release/cadcraft.exe $out/
+          New-Item -ItemType File -Path "$out/portable.txt" -Force | Out-Null
+          Copy-Item LICENSE-MIT,LICENSE-APACHE,NOTICE,ATTRIBUTION.md,Cargo.lock -Destination $out
+          if (Test-Path licenses) { Copy-Item licenses "$out/licenses" -Recurse }
+          @"
+          CADCraft Workspace Experiment - unsigned Windows x64 test build
+          Unofficial modified version, based on CADCraft by its original contributors.
+          Source: https://github.com/alksbatu/cadcraft/tree/$env:CADCRAFT_BUILD_SHA
+          Upstream: https://github.com/storytold/cadcraft
+          Extract the entire ZIP to a separate writable folder and run cadcraft.exe.
+          Choose Original, Classic or Ribbon using the Workspace switcher.
+          Use My Tools to add buttons for native commands or already loaded LISP commands.
+          Settings are stored in the adjacent CADCraftData directory.
+          Do not replace the official installation. Test using copies of drawings only.
+          This experiment has no official signature. The control server and updater are disabled.
+          The build runs workspace unit tests but does not certify GUI or DWG round-trip fidelity.
+          Optional external font bundle is not included.
+          See the included license and notice files for third-party source and attribution.
+          "@ | Set-Content "$out/README-EXPERIMENT.txt" -Encoding utf8
+          Get-FileHash "$out/cadcraft.exe" -Algorithm SHA256 | Format-List | Out-String | Set-Content "$out/SHA256.txt"
+
+      - name: Upload downloadable Windows ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: CADCraft-Workspace-Experiment-Windows-x64
+          path: dist/CADCraft-Workspace-Experiment/
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 14
