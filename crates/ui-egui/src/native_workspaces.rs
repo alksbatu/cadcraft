@@ -11,6 +11,9 @@ use crate::CadApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
+#[path = "native_ribbon.rs"]
+mod native_ribbon;
+
 const MAX_BUTTONS: usize = 32;
 pub const EXPERIMENTAL_BUILD: bool = option_env!("CADCRAFT_WORKSPACE_EXPERIMENT").is_some();
 
@@ -153,6 +156,7 @@ impl CommandButton {
 pub struct Preferences {
     pub mode: Mode,
     tab: Tab,
+    ribbon: native_ribbon::RibbonPrefs,
     buttons: Vec<CommandButton>,
     original_toolsets: bool,
     #[serde(skip)]
@@ -164,6 +168,7 @@ impl Default for Preferences {
         Self {
             mode: Mode::Original,
             tab: Tab::Home,
+            ribbon: Default::default(),
             buttons: vec![
                 CommandButton::new("Measure", "DIST", Picture::Measure),
                 CommandButton::new("Match", "MATCHPROP", Picture::Modify),
@@ -181,6 +186,8 @@ impl Preferences {
         prefs.buttons.retain(CommandButton::valid);
         prefs.buttons.truncate(MAX_BUTTONS);
         prefs.editor_open = false;
+        prefs.ribbon.sanitize();
+        if value.get("ribbon").is_none() { prefs.ribbon.migrate(prefs.tab.label()); }
         prefs
     }
 }
@@ -210,6 +217,7 @@ fn can_start(app: &CadApp) -> bool {
         && !app.session.lisp_running()
         && app.cmd.buffer.is_empty()
         && !app.ui.native_workspaces.editor_open
+        && !app.ui.native_workspaces.ribbon.editor_open
         && app.ui.dialog.is_none()
         && app.pending_pick.is_none()
         && app.closing.is_none()
@@ -317,95 +325,71 @@ fn custom(ui: &mut Ui, buttons: &[CommandButton], labelled: bool, ready: bool, c
 
 /// A top strip for workspace selection and custom tools. The Original layout otherwise uses
 /// exactly the upstream drawing interface. Classic has compact side toolbars; Ribbon has tabs.
-pub fn top(app: &mut CadApp, ui: &mut Ui) {
-    let ready = can_start(app);
+pub fn bottom(app: &mut CadApp, ui: &mut Ui) {
     let mut mode = app.ui.native_workspaces.mode;
-    let mut clicked = None;
-    let chrome = Tokens::get().chrome;
-    egui::Panel::top("cc_native_workspace_switch").exact_size(40.0).resizable(false)
-        .frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| {
+    egui::Panel::bottom("cc_workspace_bottom_left").exact_size(30.0).resizable(false)
+        .frame(egui::Frame::NONE.fill(Tokens::get().chrome)).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label("Workspace:");
-                for candidate in Mode::ALL {
-                    if ui.selectable_label(mode == candidate, candidate.label()).clicked() {
-                        mode = candidate;
+                ui.menu_button(format!("Workspace: {} ▾", mode.label()), |ui| {
+                    for candidate in Mode::ALL {
+                        if ui.selectable_label(mode == candidate, candidate.label()).clicked() {
+                            mode = candidate;
+                            ui.close();
+                        }
                     }
-                }
-                ui.separator();
-                if ui.button("My Tools...").clicked() {
-                    app.ui.native_workspaces.editor_open = true;
-                }
-                if mode != Mode::Ribbon {
-                    egui::ScrollArea::horizontal().id_salt("cc_custom_tools_strip").show(ui, |ui| {
-                        ui.horizontal(|ui| custom(ui, &app.ui.native_workspaces.buttons, false, ready, &mut clicked));
-                    });
-                }
+                    ui.separator();
+                    if ui.button("My Tools...").clicked() {
+                        app.ui.native_workspaces.editor_open = true;
+                        ui.close();
+                    }
+                    if ui.button("Customize Ribbon...").clicked() {
+                        app.ui.native_workspaces.ribbon.editor_open = true;
+                        ui.close();
+                    }
+                });
+                if ui.button("My Tools...").clicked() { app.ui.native_workspaces.editor_open = true; }
             });
         });
-    switch(app, mode);
-    if mode == Mode::Classic {
+    switch(app,mode);
+}
+
+pub fn top(app: &mut CadApp, ui: &mut Ui) {
+    if app.ui.native_workspaces.mode == Mode::Ribbon {
+        native_ribbon::docked(app,ui);
+        return;
+    }
+    let ready = can_start(app);
+    let mut clicked = None;
+    let chrome = Tokens::get().chrome;
+    egui::Panel::top("cc_native_custom_tools").exact_size(40.0).resizable(false)
+        .frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| {
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    custom(ui,&app.ui.native_workspaces.buttons,false,ready,&mut clicked);
+                    if ui.button("Customize...").clicked() { app.ui.native_workspaces.editor_open = true; }
+                });
+            });
+        });
+    if app.ui.native_workspaces.mode == Mode::Classic {
         egui::Panel::top("cc_native_classic_top").exact_size(40.0).resizable(false)
             .frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| {
-                egui::ScrollArea::horizontal().id_salt("cc_classic_annotation").show(ui, |ui| {
+                egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (name, big, small) in crate::palettes::DRAFTING {
-                            if ["Block", "Text", "Dimension", "Leader"].contains(name) {
-                                tools(ui, big, false, ready, &mut clicked);
-                                tools(ui, small, false, ready, &mut clicked);
+                        for (name,big,small) in crate::palettes::DRAFTING {
+                            if ["Block","Text","Dimension","Leader"].contains(name) {
+                                tools(ui,big,false,ready,&mut clicked);
+                                tools(ui,small,false,ready,&mut clicked);
                                 ui.separator();
                             }
                         }
-                        tools(ui, LAYERS, false, ready, &mut clicked);
+                        tools(ui,LAYERS,false,ready,&mut clicked);
                         ui.separator();
-                        tools(ui, VIEW, false, ready, &mut clicked);
-                    });
-                });
-            });
-    } else if mode == Mode::Ribbon {
-        egui::Panel::top("cc_native_ribbon").exact_size(118.0).resizable(false)
-            .frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for tab in Tab::ALL {
-                        if ui.selectable_label(app.ui.native_workspaces.tab == tab, tab.label()).clicked() {
-                            app.ui.native_workspaces.tab = tab;
-                        }
-                    }
-                });
-                ui.separator();
-                let tab = app.ui.native_workspaces.tab;
-                egui::ScrollArea::horizontal().id_salt("cc_native_ribbon_tools").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if tab == Tab::MyTools {
-                            custom(ui, &app.ui.native_workspaces.buttons, true, ready, &mut clicked);
-                        } else if tab == Tab::View || tab == Tab::Manage {
-                            tools(ui, if tab == Tab::View { VIEW } else { MANAGE }, true, ready, &mut clicked);
-                        } else {
-                            for (name, big, small) in crate::palettes::DRAFTING {
-                                if tab.groups().contains(name) {
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            tools(ui, big, true, ready, &mut clicked);
-                                            tools(ui, small, true, ready, &mut clicked);
-                                        });
-                                        ui.small(*name);
-                                    });
-                                    ui.separator();
-                                }
-                            }
-                            if tab == Tab::Home {
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| tools(ui, LAYERS, true, ready, &mut clicked));
-                                    ui.small("Layers");
-                                });
-                            }
-                        }
+                        tools(ui,VIEW,false,ready,&mut clicked);
                     });
                 });
             });
     }
-    if let Some(command) = clicked {
-        activate(app, &command);
-    }
+    if let Some(command) = clicked { activate(app,&command); }
 }
 
 pub fn sides(app: &mut CadApp, ui: &mut Ui) {
@@ -450,6 +434,8 @@ pub fn sides(app: &mut CadApp, ui: &mut Ui) {
 /// Editing applies immediately; the host persists valid entries with its usual preferences.
 /// Restoring settings never runs a command or loads a LISP file.
 pub fn editor(app: &mut CadApp, ctx: &egui::Context) {
+    if app.ui.native_workspaces.mode == Mode::Ribbon { native_ribbon::floating(app,ctx); }
+    native_ribbon::editor(app,ctx);
     if !app.ui.native_workspaces.editor_open {
         return;
     }
