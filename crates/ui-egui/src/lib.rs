@@ -1338,6 +1338,7 @@ impl CadApp {
             menus::menu_bar(self, ui);
         }
         if native_workspaces::EXPERIMENTAL_BUILD {
+            native_workspaces::bottom(self, ui);
             native_workspaces::top(self, ui);
         }
         if self.ui.show_status_bar {
