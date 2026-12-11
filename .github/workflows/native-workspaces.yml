@@ -41,7 +41,7 @@ jobs:
       - name: Verify workspace tests
         shell: pwsh
         run: |
-          cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib native_workspaces::tests
+          cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib native_workspaces::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build unsigned desktop executable
