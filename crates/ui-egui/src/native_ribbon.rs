@@ -143,7 +143,7 @@ impl Family {
     fn matches_menu(self, menu: &[&str]) -> bool {
         let Some(root) = menu.first() else { return false };
         let path = menu.join(" ").to_ascii_lowercase();
-        let annotation = ["text", "dimension", "leader", "table"].iter().any(|word| path.contains(word));
+        let annotation = ["text", "dimension", "leader", "table"].iter().any(|word| path.contains(*word));
         let layer = path.contains("layer");
         let block = path.contains("block") || path.contains("attribute");
         match self {
