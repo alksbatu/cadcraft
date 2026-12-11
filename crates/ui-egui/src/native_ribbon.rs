@@ -2,7 +2,7 @@
 //! Docking is explicit (panel menus), with movable in-window floating windows.
 //! All command dispatch goes through the parent's native command path.
 
-use egui::Ui;
+use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use super::{CommandButton, Picture, Tool, LAYERS, MANAGE, VIEW};
 use crate::icons::{self, Icon};
@@ -10,6 +10,14 @@ use crate::icons::{self, Icon};
 const MAX_TABS: usize = 12;
 const MAX_PANELS: usize = 8;
 const MAX_TOOLS: usize = 48;
+const ROWS: usize = 3;
+const SMALL: f32 = 24.0;
+const GAP: f32 = 2.0;
+const LARGE: f32 = 64.0;
+const BODY_HEIGHT: f32 = ROWS as f32 * SMALL + (ROWS - 1) as f32 * GAP;
+const PADDING: f32 = 5.0;
+const FOOTER_HEIGHT: f32 = 22.0;
+const PANEL_HEIGHT: f32 = BODY_HEIGHT + 2.0 * PADDING + FOOTER_HEIGHT;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,7 +68,7 @@ impl RibbonTool {
     fn icon(&self) -> Icon {
         if self.auto_icon {
             let command = self.button.command.trim();
-            for (_, big, small) in crate::palettes::DRAFTING {
+            for (_, big, small) in crate::palettes::DRAFTING.iter().chain(crate::palettes::MODELING) {
                 if let Some(t) = big.iter().chain(small.iter()).find(|t| t.1.eq_ignore_ascii_case(command)) {
                     return t.0;
                 }
@@ -73,6 +81,98 @@ impl RibbonTool {
     }
 }
 
+/// Keep the suggestion category independent of the editable display name.
+/// None is the migration marker for an older saved ribbon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Family {
+    Draw, Modify, Layers, Annotation, Block, Text, Dimension, Leader,
+    Table, Parametric, View, Manage, Modeling, All,
+}
+
+impl Family {
+    const ALL: [Self; 14] = [Self::Draw, Self::Modify, Self::Layers, Self::Annotation,
+        Self::Block, Self::Text, Self::Dimension, Self::Leader, Self::Table, Self::Parametric,
+        Self::View, Self::Manage, Self::Modeling, Self::All];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Draw => "Draw", Self::Modify => "Modify", Self::Layers => "Layers",
+            Self::Annotation => "Annotation", Self::Block => "Block", Self::Text => "Text",
+            Self::Dimension => "Dimensions", Self::Leader => "Leaders", Self::Table => "Table",
+            Self::Parametric => "Constraints", Self::View => "View / navigation",
+            Self::Manage => "Drawing utilities", Self::Modeling => "3D modeling", Self::All => "All groups",
+        }
+    }
+
+    fn from_title(title: &str) -> Self {
+        match title.trim().to_ascii_lowercase().as_str() {
+            "draw" | "hatch" => Self::Draw,
+            "modify" => Self::Modify,
+            "layers" | "layer" => Self::Layers,
+            "annotation" | "annotate" => Self::Annotation,
+            "block" | "blocks" => Self::Block,
+            "text" => Self::Text,
+            "dimension" | "dimensions" => Self::Dimension,
+            "leader" | "leaders" => Self::Leader,
+            "table" => Self::Table,
+            "parametric" | "constraints" => Self::Parametric,
+            "view" | "navigate" | "view / navigation" => Self::View,
+            "manage" | "drawing utilities" => Self::Manage,
+            "modeling" | "3d modeling" => Self::Modeling,
+            _ => Self::All,
+        }
+    }
+
+    fn groups(self) -> &'static [&'static str] {
+        match self {
+            Self::Draw => &["Draw", "Hatch"],
+            Self::Modify => &["Modify"],
+            Self::Annotation => &["Text", "Dimension", "Leader", "Table"],
+            Self::Block => &["Block"],
+            Self::Text => &["Text"],
+            Self::Dimension => &["Dimension"],
+            Self::Leader => &["Leader"],
+            Self::Table => &["Table"],
+            Self::Parametric => &["Parametric"],
+            Self::Modeling => &["Primitives", "Solid", "Boolean"],
+            _ => &[],
+        }
+    }
+
+    fn matches_menu(self, menu: &[&str]) -> bool {
+        let Some(root) = menu.first() else { return false };
+        let path = menu.join(" ").to_ascii_lowercase();
+        let annotation = ["text", "dimension", "leader", "table"].iter().any(|word| path.contains(word));
+        let layer = path.contains("layer");
+        let block = path.contains("block") || path.contains("attribute");
+        match self {
+            Self::Draw => *root == "Draw" && !annotation && !layer && !block,
+            Self::Modify => *root == "Modify" && !layer && !annotation && !block,
+            Self::Layers => layer && matches!(*root, "Format" | "Modify" | "Tools" | "Window"),
+            Self::Annotation => *root == "Dimension" || annotation && matches!(*root, "Draw" | "Modify" | "Format"),
+            Self::Block => block && matches!(*root, "Draw" | "Insert" | "Modify" | "Format"),
+            Self::Text => path.contains("text") && matches!(*root, "Draw" | "Modify" | "Format"),
+            Self::Dimension => *root == "Dimension" || path.contains("dimension") && *root == "Format",
+            Self::Leader => path.contains("leader") && matches!(*root, "Dimension" | "Draw" | "Modify" | "Format"),
+            Self::Table => path.contains("table") && matches!(*root, "Draw" | "Modify" | "Format"),
+            Self::Parametric => *root == "Parametric",
+            Self::View => *root == "View",
+            // Only the established utility buttons for Manage; do not add unrelated application settings.
+            Self::Manage | Self::Modeling | Self::All => false,
+        }
+    }
+
+    fn extra(self) -> &'static [Tool] {
+        match self {
+            Self::Layers => LAYERS,
+            Self::View => VIEW,
+            Self::Manage => MANAGE,
+            _ => &[],
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct RibbonPanel {
     id: u32,
@@ -80,6 +180,10 @@ struct RibbonPanel {
     place: Place,
     #[serde(default)]
     shared_tools: bool,
+    #[serde(default)]
+    family: Option<Family>,
+    #[serde(skip)]
+    edit_requested: bool,
     tools: Vec<RibbonTool>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -123,7 +227,7 @@ impl Default for RibbonPrefs {
             let tab_id = id;
             let panels = panels.into_iter().map(|(title,tools,shared_tools)| {
                 id += 1;
-                RibbonPanel { id, title: title.into(), place: Place::Ribbon, shared_tools, tools }
+                RibbonPanel { id, title: title.into(), place: Place::Ribbon, shared_tools, family: Some(Family::from_title(title)), edit_requested: false, tools }
             }).collect();
             RibbonTab { id: tab_id, title: title.into(), panels }
         };
@@ -166,6 +270,8 @@ impl RibbonPrefs {
                     ids.insert(id);
                 }
                 clean_title(&mut p.title, "Panel");
+                if p.family.is_none() { p.family = Some(infer_family(p)); }
+                p.edit_requested = false;
                 p.tools.retain(|t| t.button.valid());
                 p.tools.truncate(MAX_TOOLS);
             }
@@ -200,58 +306,209 @@ fn place_menu(ui: &mut Ui, value: &mut Place, choices: &[Place]) {
     });
 }
 
-fn ribbon_tool(ui: &mut Ui, tool: &RibbonTool, ready: bool, large: bool, clicked: &mut Option<String>) {
-    let item = &tool.button;
-    let tip = format!("{} ({})", item.label, item.command);
-    let enabled = ready && item.valid();
-    let hit = ui.add_enabled_ui(enabled, |ui| {
-        if large {
-            ui.allocate_ui_with_layout(egui::vec2(56.0, 70.0), egui::Layout::top_down(egui::Align::Center), |ui| {
-                ui.set_width(56.0);
-                let a = icons::button(ui, tool.icon(), 36.0, &tip, false).clicked();
-                let b = ui.add(egui::Label::new(egui::RichText::new(&item.label).small()).truncate().sense(egui::Sense::click()))
-                    .on_hover_text(&tip).clicked();
-                a || b
-            }).inner
-        } else {
-            icons::button(ui, tool.icon(), 22.0, &tip, false).clicked()
+/// Exact command IDs, deduplicated case-insensitively. Catalog icons take
+/// priority over the generic icon for additional native menu commands.
+fn related(family: Family) -> Vec<Tool> {
+    let mut tools = Vec::<Tool>::new();
+    let mut add = |tool: Tool| {
+        let valid = CommandButton::new(tool.2, tool.1, Picture::Tool).valid();
+        if valid && (super::known(tool.1) || tool.1 == "appload")
+            && !tools.iter().any(|t| t.1.eq_ignore_ascii_case(tool.1)) {
+            tools.push(tool);
         }
-    }).inner;
-    if hit { *clicked = Some(item.command.trim().to_owned()); }
+    };
+    for (name,big,small) in crate::palettes::DRAFTING.iter().chain(crate::palettes::MODELING) {
+        if family.groups().contains(name) {
+            for tool in big.iter().chain(small.iter()) { add(*tool); }
+        }
+    }
+    for tool in family.extra() { add(*tool); }
+    if family == Family::Layers {
+        add((Icon::LayerPrev, "layerp", "Previous Layer"));
+    }
+    if family == Family::Modify {
+        add((Icon::Gear, "overkill", "Overkill"));
+        add((Icon::Gear, "pedit", "Edit Polyline"));
+        add((Icon::Gear, "align", "Align"));
+    }
+    for c in cadcraft_engine::command_specs() {
+        if family.matches_menu(c.menu) { add((Icon::Gear, c.id, c.label)); }
+    }
+    for (id,label,menu,_) in crate::menus::UI_COMMANDS {
+        if family.matches_menu(menu) && !id.starts_with("ui.toggle.") {
+            add((Icon::Gear, id, label));
+        }
+    }
+    tools
+}
+
+fn infer_family(p: &RibbonPanel) -> Family {
+    let named = Family::from_title(&p.title);
+    if named != Family::All { return named; }
+    // A renamed older panel keeps its category when its commands identify it.
+    Family::ALL.into_iter().filter(|f| *f != Family::All)
+        .map(|f| {
+            let candidates = related(f);
+            let count = p.tools.iter().filter(|t| candidates.iter().any(|c| c.1.eq_ignore_ascii_case(t.button.command.trim()))).count();
+            (f,count)
+        })
+        .filter(|(_,count)| *count >= 2 && count * 2 >= p.tools.len())
+        .max_by_key(|(_,count)| *count).map(|(family,_)| family).unwrap_or(Family::All)
+}
+
+fn has_command(p: &RibbonPanel, command: &str) -> bool {
+    p.tools.iter().any(|t| t.button.command.trim().eq_ignore_ascii_case(command))
+}
+
+fn set_command(p: &mut RibbonPanel, tool: &Tool, show: bool) {
+    if show {
+        if p.tools.len() < MAX_TOOLS && !has_command(p,tool.1) {
+            p.tools.push(RibbonTool::from_tool(tool,false));
+        }
+    } else {
+        p.tools.retain(|t| !t.button.command.trim().eq_ignore_ascii_case(tool.1));
+    }
+}
+
+fn command_picker(ui: &mut Ui, p: &mut RibbonPanel, family: Family) {
+    let candidates = related(family);
+    if candidates.is_empty() { ui.small("No registered commands in this group"); return; }
+    egui::ScrollArea::vertical().id_salt(("ribbon_add_commands",p.id,family.label())).max_height(310.0).show(ui, |ui| {
+        for tool in &candidates {
+            let mut show = has_command(p,tool.1);
+            let response = ui.add_enabled(show || p.tools.len() < MAX_TOOLS,
+                egui::Checkbox::new(&mut show, tool.2)).on_hover_text(tool.1);
+            if response.changed() { set_command(p,tool,show); }
+        }
+    });
+    if p.tools.len() >= MAX_TOOLS { ui.small("Panel is full; uncheck a command first."); }
+}
+
+fn panel_menu(ui: &mut Ui, p: &mut RibbonPanel) {
+    ui.strong(&p.title);
+    if p.shared_tools {
+        ui.small("Shared personal commands");
+        if ui.button("Edit My Tools...").clicked() { p.edit_requested = true; ui.close(); }
+    } else {
+        let family = p.family.unwrap_or_else(|| infer_family(p));
+        ui.small("Add / remove commands");
+        if family != Family::All { command_picker(ui,p,family); }
+        ui.menu_button(if family == Family::All { "Choose command group..." } else { "Other command groups..." }, |ui| {
+            for group in Family::ALL {
+                if group != Family::All && group != family {
+                    ui.menu_button(group.label(), |ui| command_picker(ui,p,group));
+                }
+            }
+        });
+        if ui.button("Customize this panel...").clicked() { p.edit_requested = true; ui.close(); }
+    }
+    ui.separator();
+    ui.menu_button("Dock / float / hide", |ui| {
+        for place in Place::PANEL {
+            if ui.selectable_label(p.place == place,place.label()).clicked() { p.place = place; ui.close(); }
+        }
+    });
+}
+
+/// One geometry calculation for every panel. Consecutive compact tools occupy
+/// three equal rows, and a large tool starts a new column. Unlike nested Ui
+/// layouts, no text width or partial column can change the vertical baseline.
+fn grid_slots(tools: &[RibbonTool]) -> (Vec<Rect>, f32) {
+    let mut slots = Vec::with_capacity(tools.len());
+    let mut x = 0.0f32;
+    let mut row = 0usize;
+    let mut width = 0.0f32;
+    for tool in tools {
+        if tool.large {
+            if row != 0 { x += SMALL + GAP; row = 0; }
+            let rect = Rect::from_min_size(pos2(x,0.0),vec2(LARGE,BODY_HEIGHT));
+            width = rect.right();
+            slots.push(rect);
+            x += LARGE + GAP;
+        } else {
+            let rect = Rect::from_min_size(pos2(x,row as f32 * (SMALL + GAP)),vec2(SMALL,SMALL));
+            width = rect.right();
+            slots.push(rect);
+            row += 1;
+            if row == ROWS { row = 0; x += SMALL + GAP; }
+        }
+    }
+    (slots,width)
+}
+
+fn fitted_text(painter: &egui::Painter, rect: Rect, label: &str, color: egui::Color32) {
+    let font = crate::theme::small();
+    let label = label.to_owned();
+    let mut shortened = label.clone();
+    if painter.layout_no_wrap(label.clone(),font.clone(),color).size().x > rect.width() {
+        loop {
+            if shortened.pop().is_none() { shortened.clear(); break; }
+            let candidate = format!("{shortened}…");
+            if painter.layout_no_wrap(candidate.clone(),font.clone(),color).size().x <= rect.width() {
+                shortened = candidate;
+                break;
+            }
+        }
+    }
+    painter.with_clip_rect(rect).text(rect.center(),Align2::CENTER_CENTER,shortened,font,color);
+}
+
+fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, ready: bool, clicked: &mut Option<String>) {
+    let item = &tool.button;
+    let tip = format!("{} ({})",item.label,item.command);
+    let enabled = ready && item.valid();
+    let mut cell = ui.new_child(egui::UiBuilder::new().id_salt(("ribbon_cell",index)).max_rect(rect));
+    cell.set_clip_rect(ui.clip_rect().intersect(rect));
+    cell.add_enabled_ui(enabled, |ui| {
+        let response = ui.interact(rect,ui.id().with("button"),Sense::click());
+        let t = crate::theme::Tokens::get();
+        if response.hovered() {
+            ui.painter().rect_filled(rect,3.0,t.control_hover);
+        }
+        let icon_rect = if tool.large {
+            Rect::from_center_size(pos2(rect.center().x,rect.top()+23.0),vec2(36.0,36.0))
+        } else {
+            Rect::from_center_size(rect.center(),vec2(20.0,20.0))
+        };
+        icons::paint(ui.painter(),icon_rect,tool.icon(),!enabled);
+        if tool.large {
+            let label_rect = Rect::from_min_max(pos2(rect.left()+2.0,rect.top()+47.0),pos2(rect.right()-2.0,rect.bottom()-3.0));
+            fitted_text(ui.painter(),label_rect,&item.label,if enabled { t.text } else { t.text_faint });
+        }
+        icons::describe_control(ui,&response,&tip,None,false);
+        if response.on_hover_text(&tip).clicked() && enabled {
+            *clicked = Some(item.command.trim().to_owned());
+        }
+    });
 }
 
 fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], ready: bool, clicked: &mut Option<String>) {
     ui.push_id(p.id, |ui| {
-        ui.group(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(2.0, 1.0);
-            let tools: Vec<RibbonTool> = if p.shared_tools {
-                shared.iter().cloned().map(|button| RibbonTool { button, large: false, auto_icon: false }).collect()
-            } else { p.tools.clone() };
-            ui.horizontal(|ui| {
-                for tool in tools.iter().filter(|t| t.large) {
-                    ribbon_tool(ui, tool, ready, true, clicked);
-                }
-                let compact: Vec<_> = tools.iter().filter(|t| !t.large).collect();
-                for column in compact.chunks(3) {
-                    ui.vertical(|ui| {
-                        for tool in column { ribbon_tool(ui, tool, ready, false, clicked); }
-                    });
-                }
-                if tools.is_empty() { ui.small("Empty panel"); }
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.small(&p.title);
-                ui.menu_button("▾", |ui| {
-                    for place in Place::PANEL {
-                        if ui.selectable_label(p.place == place, place.label()).clicked() {
-                            p.place = place;
-                            ui.close();
-                        }
-                    }
-                }).response.on_hover_text("Move, float or hide this panel");
-            });
-        });
+        let tools: Vec<RibbonTool> = if p.shared_tools {
+            shared.iter().cloned().map(|button| RibbonTool { button, large: false, auto_icon: false }).collect()
+        } else { p.tools.clone() };
+        let (slots,body_width) = grid_slots(&tools);
+        let width = (body_width + 2.0*PADDING).max(104.0);
+        let (rect,_) = ui.allocate_exact_size(vec2(width,PANEL_HEIGHT),Sense::hover());
+        let t = crate::theme::Tokens::get();
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect,2.0,t.panel);
+        painter.rect_stroke(rect,2.0,egui::Stroke::new(1.0,t.border),egui::StrokeKind::Inside);
+        let footer_y = rect.bottom()-FOOTER_HEIGHT;
+        painter.line_segment([pos2(rect.left(),footer_y),pos2(rect.right(),footer_y)],egui::Stroke::new(1.0,t.border));
+        let origin = vec2(rect.center().x-body_width*0.5,rect.top()+PADDING);
+        for (index,(slot,tool)) in slots.into_iter().zip(&tools).enumerate() {
+            ribbon_tool_at(ui,slot.translate(origin),index,tool,ready,clicked);
+        }
+        if tools.is_empty() {
+            fitted_text(&painter,Rect::from_min_max(rect.min,pos2(rect.right(),footer_y)),"Empty panel",t.text_dim);
+        }
+        let label_rect = Rect::from_min_max(pos2(rect.left()+4.0,footer_y),pos2(rect.right()-25.0,rect.bottom()));
+        fitted_text(&painter,label_rect,&p.title,t.text_dim);
+        let menu_rect = Rect::from_min_max(pos2(rect.right()-25.0,footer_y+1.0),pos2(rect.right()-3.0,rect.bottom()-1.0));
+        let mut menu = ui.new_child(egui::UiBuilder::new().id_salt("ribbon_panel_menu").max_rect(menu_rect).layout(egui::Layout::top_down(egui::Align::Center)));
+        menu.spacing_mut().button_padding = vec2(3.0,1.0);
+        menu.menu_button("▾", |ui| panel_menu(ui,p)).response.on_hover_text("Add or remove related commands; customize, dock or float");
     });
 }
 
@@ -307,7 +564,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     let mut clicked = None;
     let place = ribbon.place;
     if Place::EDGES.contains(&place) {
-        let size = if place.vertical() { if ribbon.collapsed { 128.0 } else { 270.0 } } else if ribbon.collapsed { 60.0 } else { 168.0 };
+        let size = if place.vertical() { if ribbon.collapsed { 128.0 } else { 270.0 } } else if ribbon.collapsed { 60.0 } else { 174.0 };
         dock(place, "cc_editable_ribbon", size).show(ui, |ui| {
             ribbon_body(ui,ribbon,shared,ready,place.vertical(),&mut clicked);
         });
@@ -315,7 +572,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     for place in Place::EDGES {
         if !ribbon.tabs.iter().any(|t| t.panels.iter().any(|p| p.place == place)) { continue; }
         let id = format!("cc_ribbon_detached_{place:?}");
-        dock(place, &id, if place.vertical() { 242.0 } else { 118.0 }).show(ui, |ui| {
+        dock(place, &id, if place.vertical() { 242.0 } else { 130.0 }).show(ui, |ui| {
             if place.vertical() {
                 egui::ScrollArea::both().show(ui, |ui| {
                     for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,ready,&mut clicked); }
@@ -441,7 +698,7 @@ fn edit_layout(ui: &mut Ui, r: &mut RibbonPrefs) {
     });
     ui.separator();
     if ui.add_enabled(t.panels.len() < MAX_PANELS, egui::Button::new("Add panel")).clicked() {
-        t.panels.push(RibbonPanel { id:next,title:"New panel".into(),place:Place::Ribbon,shared_tools:false,tools:Vec::new() });
+        t.panels.push(RibbonPanel { id:next,title:"New panel".into(),place:Place::Ribbon,shared_tools:false,family:Some(Family::All),edit_requested:false,tools:Vec::new() });
         r.selected_panel = t.panels.len()-1;
     }
     if t.panels.is_empty() { return; }
@@ -485,12 +742,42 @@ fn edit_layout(ui: &mut Ui, r: &mut RibbonPrefs) {
         place_menu(ui,&mut p.place,&Place::PANEL);
     });
     ui.separator();
+    if !p.shared_tools {
+        let mut family = p.family.unwrap_or_else(|| infer_family(p));
+        ui.horizontal(|ui| {
+            ui.label("Suggested commands:");
+            ui.menu_button(family.label(), |ui| {
+                for choice in Family::ALL {
+                    if ui.selectable_label(family == choice,choice.label()).clicked() { family = choice; ui.close(); }
+                }
+            });
+            ui.menu_button("Add / remove commands...", |ui| {
+                if family == Family::All {
+                    for group in Family::ALL {
+                        if group != Family::All { ui.menu_button(group.label(), |ui| command_picker(ui,p,group)); }
+                    }
+                } else { command_picker(ui,p,family); }
+            });
+        });
+        p.family = Some(family);
+    }
     ui.small("Command buttons — single command names or loaded AutoLISP commands; large or compact.");
     edit_tools(ui,p);
 }
 
 pub(super) fn editor(app: &mut crate::CadApp, ctx: &egui::Context) {
-    let r = &mut app.ui.native_workspaces.ribbon;
+    let prefs = &mut app.ui.native_workspaces;
+    let r = &mut prefs.ribbon;
+    let mut requested = None;
+    for (ti,tab) in r.tabs.iter_mut().enumerate() {
+        for (pi,p) in tab.panels.iter_mut().enumerate() {
+            if std::mem::take(&mut p.edit_requested) { requested = Some((ti,pi,p.shared_tools)); }
+        }
+    }
+    if let Some((ti,pi,shared)) = requested {
+        if shared { prefs.editor_open = true; }
+        else { r.selected_tab = ti; r.selected_panel = pi; r.editor_open = true; }
+    }
     if !r.editor_open { return; }
     let mut open = true;
     egui::Window::new("Customize Ribbon").id(egui::Id::new("cc_ribbon_editor"))
@@ -539,6 +826,56 @@ mod tests {
         assert_eq!(restored.tabs[0].panels[0].place,Place::Right);
         assert!(restored.tabs[0].panels[0].tools.iter().any(|t| t.button.command == "COMPARE"));
     }
+    #[test]
+    fn grid_has_equal_rows_and_no_overlap() {
+        let small = RibbonTool::from_tool(&(Icon::Line,"line","Line"),false);
+        let large = RibbonTool::from_tool(&(Icon::Move,"move","Move"),true);
+        let tools = vec![small.clone(),small.clone(),small.clone(),small.clone(),large,small];
+        let (slots,width) = grid_slots(&tools);
+        assert_eq!(slots[0].top(),0.0);
+        assert_eq!(slots[1].top(),SMALL+GAP);
+        assert_eq!(slots[2].bottom(),BODY_HEIGHT);
+        assert_eq!(slots[3].top(),0.0);
+        assert_eq!(slots[4].height(),BODY_HEIGHT);
+        assert_eq!(slots[5].top(),0.0);
+        assert_eq!(slots[5].right(),width);
+        for (i,a) in slots.iter().enumerate() {
+            for b in slots.iter().skip(i+1) { assert!(!a.intersects(*b)); }
+        }
+    }
+
+    #[test]
+    fn related_commands_are_distinct_and_can_be_toggled() {
+        let draw = related(Family::Draw);
+        let modify = related(Family::Modify);
+        assert!(draw.iter().any(|t| t.1 == "line"));
+        assert!(modify.iter().any(|t| t.1 == "move"));
+        assert!(!draw.iter().any(|t| t.1 == "move"));
+        for (i,t) in draw.iter().enumerate() {
+            assert!(!draw.iter().skip(i+1).any(|other| other.1.eq_ignore_ascii_case(t.1)));
+        }
+        let mut r = RibbonPrefs::default();
+        let p = &mut r.tabs[0].panels[0];
+        let line = draw.iter().find(|t| t.1 == "line").unwrap();
+        set_command(p,line,false);
+        assert!(!has_command(p,"LINE"));
+        set_command(p,line,true);
+        set_command(p,line,true);
+        assert_eq!(p.tools.iter().filter(|t| t.button.command.eq_ignore_ascii_case("line")).count(),1);
+    }
+
+    #[test]
+    fn category_survives_rename_and_legacy_preferences_migrate() {
+        let mut r = RibbonPrefs::default();
+        r.tabs[0].panels[0].title = "My drawing tools".into();
+        let mut value = serde_json::to_value(&r).unwrap();
+        value["tabs"][0]["panels"][1].as_object_mut().unwrap().remove("family");
+        let mut restored: RibbonPrefs = serde_json::from_value(value).unwrap();
+        restored.sanitize();
+        assert_eq!(restored.tabs[0].panels[0].family,Some(Family::Draw));
+        assert_eq!(restored.tabs[0].panels[1].family,Some(Family::Modify));
+    }
+
     #[test]
     fn invalid_commands_and_duplicate_ids_are_repaired() {
         let mut r = RibbonPrefs::default();
