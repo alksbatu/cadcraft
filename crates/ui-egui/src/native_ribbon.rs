@@ -173,6 +173,143 @@ impl Family {
     }
 }
 
+/// Live drawing controls use the same command handlers as the Properties palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectorKind { Layer, Linetype, Text, Dimension, Leader, Table }
+impl SelectorKind {
+    fn for_family(family: Family) -> &'static [Self] {
+        match family {
+            Family::Layers => &[Self::Layer, Self::Linetype],
+            Family::Annotation => &[Self::Text, Self::Dimension],
+            Family::Text => &[Self::Text],
+            Family::Dimension => &[Self::Dimension],
+            Family::Leader => &[Self::Leader],
+            Family::Table => &[Self::Table],
+            _ => &[],
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Layer => "Current layer",
+            Self::Linetype => "Current linetype",
+            Self::Text => "Text style",
+            Self::Dimension => "Dimension style",
+            Self::Leader => "Multileader style",
+            Self::Table => "Table style",
+        }
+    }
+    fn variable(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Layer => ("CLAYER","0"),
+            Self::Linetype => ("CELTYPE","ByLayer"),
+            Self::Text => ("TEXTSTYLE","Standard"),
+            Self::Dimension => ("DIMSTYLE","Standard"),
+            Self::Leader => ("CMLEADERSTYLE","Standard"),
+            Self::Table => ("CTABLESTYLE","Standard"),
+        }
+    }
+    fn command(self, name: &str) -> (&'static str, serde_json::Value) {
+        use serde_json::json;
+        match self {
+            Self::Layer => ("layer.current",json!({"name":name})),
+            Self::Linetype => ("linetype",json!({"current":name})),
+            Self::Text => ("style.current",json!({"name":name})),
+            Self::Dimension => ("dimstyle.current",json!({"name":name})),
+            Self::Leader => ("mleaderstyle",json!({"name":name,"current":true})),
+            Self::Table => ("tablestyle",json!({"name":name,"current":true})),
+        }
+    }
+}
+
+const SELECTOR_KINDS: [SelectorKind;6] = [SelectorKind::Layer,SelectorKind::Linetype,SelectorKind::Text,SelectorKind::Dimension,SelectorKind::Leader,SelectorKind::Table];
+const SELECTOR_WIDTH: f32 = 196.0;
+
+struct SelectorList {
+    kind: SelectorKind,
+    current: String,
+    names: Vec<String>,
+}
+
+/// Take one read-only snapshot per ribbon pass; never persist drawing-specific
+/// names in the workspace preferences or create styles just by drawing the UI.
+#[derive(Default)]
+struct DrawingChoices(Vec<SelectorList>);
+impl DrawingChoices {
+    fn capture(app: &crate::CadApp) -> Self {
+        let Ok(d) = app.session.doc() else { return Self::default() };
+        if app.ui.start_tab { return Self::default(); }
+        let mut out = Vec::new();
+        for kind in SELECTOR_KINDS {
+            let (var,fallback) = kind.variable();
+            let mut names: Vec<String> = match kind {
+                SelectorKind::Layer => d.layers.iter().map(|s| s.name.clone()).collect(),
+                SelectorKind::Linetype => ["ByLayer","ByBlock"].into_iter().map(String::from)
+                    .chain(d.linetypes.iter().map(|s| s.name.clone())).collect(),
+                SelectorKind::Text => d.text_styles.iter().map(|s| s.name.clone()).collect(),
+                SelectorKind::Dimension => d.dim_styles.iter().map(|s| s.name.clone()).collect(),
+                SelectorKind::Leader => d.mleader_styles.iter().map(|s| s.name.clone()).collect(),
+                SelectorKind::Table => d.table_styles.iter().map(|s| s.name.clone()).collect(),
+            };
+            names.sort_by_cached_key(|s| s.to_lowercase());
+            names.dedup_by(|a,b| a.eq_ignore_ascii_case(b));
+            out.push(SelectorList { kind,current:d.header.str(var,fallback),names });
+        }
+        Self(out)
+    }
+    fn get(&self, kind: SelectorKind) -> Option<&SelectorList> {
+        self.0.iter().find(|s| s.kind == kind)
+    }
+}
+
+type SelectorChange = (SelectorKind,String);
+
+fn apply_selector(app: &mut crate::CadApp, kind: SelectorKind, name: &str) {
+    if !super::can_start(app) { return; }
+    let choices = DrawingChoices::capture(app);
+    let Some(list) = choices.get(kind) else { return; };
+    if !list.names.iter().any(|n| n == name) || list.current == name { return; }
+    let (command,params) = kind.command(name);
+    let _ = app.run(command,params);
+}
+
+fn selector_column(ui: &mut Ui, rect: Rect, kinds: &[SelectorKind], choices: &DrawingChoices, ready: bool, changed: &mut Option<SelectorChange>) {
+    // One or two equal-height rows; their layout never alters the panel grid.
+    let row_height = BODY_HEIGHT / 2.0;
+    for (i, &kind) in kinds.iter().enumerate() {
+        let y = rect.top() + i as f32 * row_height;
+        let row = Rect::from_min_size(pos2(rect.left(),y),vec2(rect.width(),row_height));
+        let mut cell = ui.new_child(egui::UiBuilder::new().id_salt(("drawing_selector",i)).max_rect(row)
+            .layout(egui::Layout::top_down(egui::Align::Min)));
+        cell.set_clip_rect(ui.clip_rect().intersect(row));
+        cell.spacing_mut().item_spacing.y = 0.0;
+        cell.small(kind.label());
+        let data = choices.get(kind);
+        let current = data.map(|s| s.current.as_str()).unwrap_or("No drawing");
+        let short = if current.chars().count() > 24 {
+            format!("{}…",current.chars().take(23).collect::<String>())
+        } else { current.to_owned() };
+        cell.add_enabled_ui(ready && data.is_some_and(|s| !s.names.is_empty()), |ui| {
+            let combo = egui::ComboBox::from_id_salt("current")
+                .width((row.width()-4.0).max(20.0))
+                .selected_text(short)
+                .show_ui(ui, |ui| {
+                    // A project may contain hundreds of named layers and styles.
+                    if let Some(list) = data {
+                        for name in &list.names {
+                            if ui.selectable_label(name == &list.current,name).clicked() {
+                                *changed = Some((kind,name.clone()));
+                                ui.close();
+                            }
+                        }
+                    }
+                });
+            combo.response.on_hover_text(current);
+        });
+    }
+}
+
+fn default_show_selectors() -> bool { true }
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct RibbonPanel {
     id: u32,
@@ -182,6 +319,8 @@ struct RibbonPanel {
     shared_tools: bool,
     #[serde(default)]
     family: Option<Family>,
+    #[serde(default = "default_show_selectors")]
+    show_selectors: bool,
     #[serde(skip)]
     edit_requested: bool,
     tools: Vec<RibbonTool>,
@@ -227,7 +366,7 @@ impl Default for RibbonPrefs {
             let tab_id = id;
             let panels = panels.into_iter().map(|(title,tools,shared_tools)| {
                 id += 1;
-                RibbonPanel { id, title: title.into(), place: Place::Ribbon, shared_tools, family: Some(Family::from_title(title)), edit_requested: false, tools }
+                RibbonPanel { id, title: title.into(), place: Place::Ribbon, shared_tools, family: Some(Family::from_title(title)), show_selectors: true, edit_requested: false, tools }
             }).collect();
             RibbonTab { id: tab_id, title: title.into(), panels }
         };
@@ -391,6 +530,10 @@ fn panel_menu(ui: &mut Ui, p: &mut RibbonPanel) {
         if ui.button("Edit My Tools...").clicked() { p.edit_requested = true; ui.close(); }
     } else {
         let family = p.family.unwrap_or_else(|| infer_family(p));
+        if !SelectorKind::for_family(family).is_empty() {
+            ui.checkbox(&mut p.show_selectors,"Show live drawing selectors");
+            ui.separator();
+        }
         ui.small("Add / remove commands");
         if family != Family::All { command_picker(ui,p,family); }
         ui.menu_button(if family == Family::All { "Choose command group..." } else { "Other command groups..." }, |ui| {
@@ -482,13 +625,18 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
     });
 }
 
-fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], ready: bool, clicked: &mut Option<String>) {
+fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: &DrawingChoices, ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     ui.push_id(p.id, |ui| {
         let tools: Vec<RibbonTool> = if p.shared_tools {
             shared.iter().cloned().map(|button| RibbonTool { button, large: false, auto_icon: false }).collect()
         } else { p.tools.clone() };
         let (slots,body_width) = grid_slots(&tools);
-        let width = (body_width + 2.0*PADDING).max(104.0);
+        let kinds = if p.show_selectors && !p.shared_tools {
+            SelectorKind::for_family(p.family.unwrap_or_else(|| infer_family(p)))
+        } else { &[] };
+        let extra = if kinds.is_empty() { 0.0 } else { SELECTOR_WIDTH + PADDING };
+        let total_width = body_width + extra;
+        let width = (total_width + 2.0*PADDING).max(104.0);
         let (rect,_) = ui.allocate_exact_size(vec2(width,PANEL_HEIGHT),Sense::hover());
         let t = crate::theme::Tokens::get();
         let painter = ui.painter().clone();
@@ -496,11 +644,15 @@ fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], ready: bool
         painter.rect_stroke(rect,2.0,egui::Stroke::new(1.0,t.border),egui::StrokeKind::Inside);
         let footer_y = rect.bottom()-FOOTER_HEIGHT;
         painter.line_segment([pos2(rect.left(),footer_y),pos2(rect.right(),footer_y)],egui::Stroke::new(1.0,t.border));
-        let origin = vec2(rect.center().x-body_width*0.5,rect.top()+PADDING);
+        let origin = vec2(rect.center().x-total_width*0.5,rect.top()+PADDING);
         for (index,(slot,tool)) in slots.into_iter().zip(&tools).enumerate() {
             ribbon_tool_at(ui,slot.translate(origin),index,tool,ready,clicked);
         }
-        if tools.is_empty() {
+        if !kinds.is_empty() {
+            let column = Rect::from_min_size(pos2(origin.x+body_width+PADDING,origin.y),vec2(SELECTOR_WIDTH,BODY_HEIGHT));
+            selector_column(ui,column,kinds,choices,ready,changed);
+        }
+        if tools.is_empty() && kinds.is_empty() {
             fitted_text(&painter,Rect::from_min_max(rect.min,pos2(rect.right(),footer_y)),"Empty panel",t.text_dim);
         }
         let label_rect = Rect::from_min_max(pos2(rect.left()+4.0,footer_y),pos2(rect.right()-25.0,rect.bottom()));
@@ -512,7 +664,7 @@ fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], ready: bool
     });
 }
 
-fn ribbon_body(ui: &mut Ui, prefs: &mut RibbonPrefs, shared: &[CommandButton], ready: bool, vertical: bool, clicked: &mut Option<String>) {
+fn ribbon_body(ui: &mut Ui, prefs: &mut RibbonPrefs, shared: &[CommandButton], choices: &DrawingChoices, ready: bool, vertical: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     ui.horizontal(|ui| {
         ui.menu_button("Ribbon ▾", |ui| {
             if ui.button("Customize Ribbon...").clicked() { prefs.editor_open = true; ui.close(); }
@@ -534,12 +686,12 @@ fn ribbon_body(ui: &mut Ui, prefs: &mut RibbonPrefs, shared: &[CommandButton], r
     let Some(tab) = prefs.tabs.iter_mut().find(|t| t.id == prefs.active) else { return };
     if vertical {
         egui::ScrollArea::both().id_salt("ribbon_vertical_body").show(ui, |ui| {
-            for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) { panel(ui,p,shared,ready,clicked); }
+            for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) { panel(ui,p,shared,choices,ready,clicked,changed); }
         });
     } else {
         egui::ScrollArea::horizontal().id_salt("ribbon_horizontal_body").show(ui, |ui| {
             ui.horizontal(|ui| {
-                for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) { panel(ui,p,shared,ready,clicked); }
+                for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) { panel(ui,p,shared,choices,ready,clicked,changed); }
             });
         });
     }
@@ -558,6 +710,8 @@ fn dock(place: Place, id: &str, size: f32) -> egui::Panel {
 /// The ribbon and detached edge-docked panels are native widgets in the main window.
 pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     let ready = super::can_start(app);
+    let choices = DrawingChoices::capture(app);
+    let mut changed = None;
     let prefs = &mut app.ui.native_workspaces;
     let shared = &prefs.buttons;
     let ribbon = &mut prefs.ribbon;
@@ -566,7 +720,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     if Place::EDGES.contains(&place) {
         let size = if place.vertical() { if ribbon.collapsed { 128.0 } else { 270.0 } } else if ribbon.collapsed { 60.0 } else { 174.0 };
         dock(place, "cc_editable_ribbon", size).show(ui, |ui| {
-            ribbon_body(ui,ribbon,shared,ready,place.vertical(),&mut clicked);
+            ribbon_body(ui,ribbon,shared,&choices,ready,place.vertical(),&mut clicked,&mut changed);
         });
     }
     for place in Place::EDGES {
@@ -575,22 +729,25 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
         dock(place, &id, if place.vertical() { 242.0 } else { 130.0 }).show(ui, |ui| {
             if place.vertical() {
                 egui::ScrollArea::both().show(ui, |ui| {
-                    for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,ready,&mut clicked); }
+                    for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,&choices,ready,&mut clicked,&mut changed); }
                 });
             } else {
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,ready,&mut clicked); }
+                        for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,&choices,ready,&mut clicked,&mut changed); }
                     });
                 });
             }
         });
     }
-    if let Some(command) = clicked { super::activate(app, &command); }
+    if let Some((kind,name)) = changed { apply_selector(app,kind,&name); }
+    else if let Some(command) = clicked { super::activate(app, &command); }
 }
 
 pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
     let ready = super::can_start(app);
+    let choices = DrawingChoices::capture(app);
+    let mut changed = None;
     let prefs = &mut app.ui.native_workspaces;
     let shared = &prefs.buttons;
     let ribbon = &mut prefs.ribbon;
@@ -599,7 +756,7 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new("Ribbon").id(egui::Id::new("cc_floating_ribbon"))
             .open(&mut open).default_width(840.0).resizable(true).show(ctx, |ui| {
-                ribbon_body(ui,ribbon,shared,ready,false,&mut clicked);
+                ribbon_body(ui,ribbon,shared,&choices,ready,false,&mut clicked,&mut changed);
             });
         if !open { ribbon.place = Place::Top; }
     }
@@ -607,11 +764,12 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new(p.title.clone()).id(egui::Id::new(("cc_floating_ribbon_panel",p.id)))
             .open(&mut open).resizable(true).show(ctx, |ui| {
-                egui::ScrollArea::both().show(ui, |ui| panel(ui,p,shared,ready,&mut clicked));
+                egui::ScrollArea::both().show(ui, |ui| panel(ui,p,shared,&choices,ready,&mut clicked,&mut changed));
             });
         if !open { p.place = Place::Ribbon; }
     }
-    if let Some(command) = clicked { super::activate(app, &command); }
+    if let Some((kind,name)) = changed { apply_selector(app,kind,&name); }
+    else if let Some(command) = clicked { super::activate(app, &command); }
 }
 
 fn order_controls(ui: &mut Ui, i: usize, len: usize) -> Option<usize> {
@@ -698,7 +856,7 @@ fn edit_layout(ui: &mut Ui, r: &mut RibbonPrefs) {
     });
     ui.separator();
     if ui.add_enabled(t.panels.len() < MAX_PANELS, egui::Button::new("Add panel")).clicked() {
-        t.panels.push(RibbonPanel { id:next,title:"New panel".into(),place:Place::Ribbon,shared_tools:false,family:Some(Family::All),edit_requested:false,tools:Vec::new() });
+        t.panels.push(RibbonPanel { id:next,title:"New panel".into(),place:Place::Ribbon,shared_tools:false,family:Some(Family::All),show_selectors:true,edit_requested:false,tools:Vec::new() });
         r.selected_panel = t.panels.len()-1;
     }
     if t.panels.is_empty() { return; }
@@ -760,6 +918,9 @@ fn edit_layout(ui: &mut Ui, r: &mut RibbonPrefs) {
             });
         });
         p.family = Some(family);
+        if !SelectorKind::for_family(family).is_empty() {
+            ui.checkbox(&mut p.show_selectors,"Show live drawing selectors");
+        }
     }
     ui.small("Command buttons — single command names or loaded AutoLISP commands; large or compact.");
     edit_tools(ui,p);
@@ -826,6 +987,50 @@ mod tests {
         assert_eq!(restored.tabs[0].panels[0].place,Place::Right);
         assert!(restored.tabs[0].panels[0].tools.iter().any(|t| t.button.command == "COMPARE"));
     }
+    #[test]
+    fn live_selectors_migrate_without_resetting_custom_layouts() {
+        let mut r = RibbonPrefs::default();
+        let p = &mut r.tabs[0].panels[2];
+        p.title = "My Layers".into();
+        p.place = Place::Floating;
+        p.show_selectors = false;
+        let mut value = serde_json::to_value(&r).unwrap();
+        value["tabs"][0]["panels"][3].as_object_mut().unwrap().remove("show_selectors");
+        let mut restored: RibbonPrefs = serde_json::from_value(value).unwrap();
+        restored.sanitize();
+        assert_eq!(restored.tabs[0].panels[2].title,"My Layers");
+        assert_eq!(restored.tabs[0].panels[2].place,Place::Floating);
+        assert!(!restored.tabs[0].panels[2].show_selectors);
+        assert!(restored.tabs[0].panels[3].show_selectors);
+        assert_eq!(SelectorKind::for_family(Family::Annotation), &[SelectorKind::Text,SelectorKind::Dimension]);
+        assert_eq!(SelectorKind::for_family(Family::Dimension), &[SelectorKind::Dimension]);
+    }
+
+    #[test]
+    fn selector_reads_active_drawing_and_switches_existing_dimension_style() {
+        use serde_json::json;
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(),crate::Services::default());
+        assert!(DrawingChoices::capture(&app).0.is_empty());
+        app.session.new_drawing(false);
+        app.ui.start_tab = false;
+        app.run("dimstyle",json!({"name":"Test 5 1","current":false})).unwrap();
+        let before = DrawingChoices::capture(&app);
+        let dims = before.get(SelectorKind::Dimension).unwrap();
+        assert!(dims.names.iter().any(|n| n == "Test 5 1"));
+        let count = dims.names.len();
+        apply_selector(&mut app,SelectorKind::Dimension,"Test 5 1");
+        let after = DrawingChoices::capture(&app);
+        let dims = after.get(SelectorKind::Dimension).unwrap();
+        assert_eq!(dims.current,"Test 5 1");
+        assert_eq!(dims.names.len(),count);
+        apply_selector(&mut app,SelectorKind::Dimension,"Nonexistent style");
+        let after = DrawingChoices::capture(&app);
+        assert_eq!(after.get(SelectorKind::Dimension).unwrap().current,"Test 5 1");
+        app.cmd.buffer = "LINE".into();
+        apply_selector(&mut app,SelectorKind::Dimension,"Standard");
+        assert_eq!(DrawingChoices::capture(&app).get(SelectorKind::Dimension).unwrap().current,"Test 5 1");
+    }
+
     #[test]
     fn grid_has_equal_rows_and_no_overlap() {
         let small = RibbonTool::from_tool(&(Icon::Line,"line","Line"),false);
