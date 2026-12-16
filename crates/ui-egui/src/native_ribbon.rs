@@ -8,7 +8,7 @@ use super::{CommandButton, Picture, Tool, LAYERS, MANAGE, VIEW};
 use crate::icons::{self, Icon};
 
 const MAX_TABS: usize = 12;
-const MAX_PANELS: usize = 8;
+const MAX_PANELS: usize = 10;
 const MAX_TOOLS: usize = 48;
 const ROWS: usize = 3;
 const SMALL: f32 = 24.0;
@@ -73,7 +73,7 @@ impl RibbonTool {
                     return t.0;
                 }
             }
-            if let Some(t) = VIEW.iter().chain(LAYERS).chain(MANAGE).find(|t| t.1.eq_ignore_ascii_case(command)) {
+            if let Some(t) = VIEW.iter().chain(LAYERS).chain(MANAGE).chain(PROPERTIES).chain(GROUPS).chain(UTILITIES).chain(CLIPBOARD).find(|t| t.1.eq_ignore_ascii_case(command)) {
                 return t.0;
             }
         }
@@ -87,13 +87,13 @@ impl RibbonTool {
 #[serde(rename_all = "camelCase")]
 enum Family {
     Draw, Modify, Layers, Annotation, Block, Text, Dimension, Leader,
-    Table, Parametric, View, Manage, Modeling, All,
+    Table, Parametric, View, Manage, Modeling, Properties, Groups, Utilities, Clipboard, All,
 }
 
 impl Family {
-    const ALL: [Self; 14] = [Self::Draw, Self::Modify, Self::Layers, Self::Annotation,
+    const ALL: [Self; 18] = [Self::Draw, Self::Modify, Self::Layers, Self::Annotation,
         Self::Block, Self::Text, Self::Dimension, Self::Leader, Self::Table, Self::Parametric,
-        Self::View, Self::Manage, Self::Modeling, Self::All];
+        Self::View, Self::Manage, Self::Modeling, Self::Properties, Self::Groups, Self::Utilities, Self::Clipboard, Self::All];
 
     fn label(self) -> &'static str {
         match self {
@@ -101,12 +101,15 @@ impl Family {
             Self::Annotation => "Annotation", Self::Block => "Block", Self::Text => "Text",
             Self::Dimension => "Dimensions", Self::Leader => "Leaders", Self::Table => "Table",
             Self::Parametric => "Constraints", Self::View => "View / navigation",
+            Self::Properties => "Properties", Self::Groups => "Groups", Self::Utilities => "Utilities", Self::Clipboard => "Clipboard",
             Self::Manage => "Drawing utilities", Self::Modeling => "3D modeling", Self::All => "All groups",
         }
     }
 
     fn from_title(title: &str) -> Self {
         match title.trim().to_ascii_lowercase().as_str() {
+            "properties" => Self::Properties, "groups" => Self::Groups,
+            "utilities" => Self::Utilities, "clipboard" => Self::Clipboard,
             "draw" | "hatch" => Self::Draw,
             "modify" => Self::Modify,
             "layers" | "layer" => Self::Layers,
@@ -159,12 +162,14 @@ impl Family {
             Self::Parametric => *root == "Parametric",
             Self::View => *root == "View",
             // Only the established utility buttons for Manage; do not add unrelated application settings.
-            Self::Manage | Self::Modeling | Self::All => false,
+            Self::Manage | Self::Modeling | Self::Properties | Self::Groups | Self::Utilities | Self::Clipboard | Self::All => false,
         }
     }
 
     fn extra(self) -> &'static [Tool] {
         match self {
+            Self::Properties => PROPERTIES, Self::Groups => GROUPS,
+            Self::Utilities => UTILITIES, Self::Clipboard => CLIPBOARD,
             Self::Layers => LAYERS,
             Self::View => VIEW,
             Self::Manage => MANAGE,
@@ -221,7 +226,7 @@ impl SelectorKind {
     }
 }
 
-const SELECTOR_WIDTH: f32 = 196.0;
+const SELECTOR_WIDTH: f32 = 182.0;
 
 // Borrow only the active document for this UI pass. A Start tab may hide
 // an open drawing. Never retain document data in workspace preferences.
@@ -282,8 +287,9 @@ fn selector_column(ui: &mut Ui, rect: Rect, kinds: &[SelectorKind], choices: Dra
         cell.spacing_mut().item_spacing.y = 0.0;
         cell.small(kind.label());
         let current = choices.map(|d| kind.current(d)).unwrap_or_else(|| "No drawing".to_owned());
-        let short = if current.chars().count() > 24 {
-            format!("{}…",current.chars().take(23).collect::<String>())
+        let limit = ((row.width() - 32.0) / 7.0).max(6.0) as usize;
+        let short = if current.chars().count() > limit {
+            format!("{}…",current.chars().take(limit - 1).collect::<String>())
         } else { current.to_owned() };
         cell.add_enabled_ui(ready && choices.is_some_and(|d| kind.names(d).next().is_some()), |ui| {
             let combo = egui::ComboBox::from_id_salt("current")
@@ -331,6 +337,8 @@ struct RibbonTab {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct RibbonPrefs {
+    #[serde(default)]
+    extended_home: bool,
     tabs: Vec<RibbonTab>,
     active: u32,
     place: Place,
@@ -380,11 +388,59 @@ impl Default for RibbonPrefs {
             tab("Manage", vec![("Drawing utilities",list(MANAGE),false)]),
             tab("My Tools", vec![("My Tools",Vec::new(),true)]),
         ];
-        Self { active: tabs[0].id, tabs, place: Place::Top, collapsed: false, editor_open: false, selected_tab: 0, selected_panel: 0, reset_pending: false }
+        let mut prefs = Self { extended_home: false, active: tabs[0].id, tabs, place: Place::Top, collapsed: false, editor_open: false, selected_tab: 0, selected_panel: 0, reset_pending: false };
+        prefs.upgrade_home();
+        prefs
     }
 }
 
+const PROPERTIES: &[Tool] = &[
+    (Icon::MatchProp, "matchprop", "Match"),
+    (Icon::Properties, "ui.panel.properties", "Properties"),
+    (Icon::QuickSelect, "ui.dialog.qselect", "Quick Select"),
+];
+const UTILITIES: &[Tool] = &[
+    (Icon::Measure, "dist", "Measure"),
+    (Icon::Area, "area", "Area"),
+    (Icon::List, "list", "List"),
+    (Icon::Search, "find", "Find"),
+];
+const CLIPBOARD: &[Tool] = &[
+    (Icon::Insert, "pasteclip", "Paste"),
+    (Icon::Trim, "cutclip", "Cut"),
+    (Icon::Copy, "copyclip", "Copy to Clipboard"),
+    (Icon::Copy, "copybase", "Copy with Base Point"),
+];
+const GROUPS: &[Tool] = &[
+    (Icon::SelectObjects, "group", "Group"),
+    (Icon::Explode, "ungroup", "Ungroup"),
+];
+
 impl RibbonPrefs {
+    // Recognize the original Home layout once. Preserve panel IDs, commands,
+    // docking choices, renamed/custom tabs and all subsequent user edits.
+    fn upgrade_home(&mut self) {
+        if self.extended_home { return; }
+        self.extended_home = true;
+        let mut next = self.next_id();
+        let Some(home) = self.tabs.iter_mut().find(|t| t.title == "Home") else { return };
+        if !home.panels.iter().map(|p| p.title.as_str()).eq(["Draw","Modify","Layers","Annotation","Block"]) {
+            return;
+        }
+        home.panels.swap(2, 3);
+        for (title, items) in [("Properties", PROPERTIES), ("Groups", GROUPS),
+                                ("Utilities", UTILITIES), ("Clipboard", CLIPBOARD)] {
+            let available: Vec<_> = items.iter().copied().filter(|t| super::known(t.1)).collect();
+            if available.is_empty() { continue; }
+            home.panels.push(RibbonPanel {
+                id: next, title: title.into(), place: Place::Ribbon,
+                shared_tools: false, family: Some(Family::from_title(title)),
+                show_selectors: true, edit_requested: false, tools: list(&available),
+            });
+            next += 1;
+        }
+    }
+
     pub(super) fn sanitize(&mut self) {
         self.tabs.truncate(MAX_TABS);
         if self.tabs.is_empty() { *self = Self::default(); }
@@ -412,6 +468,7 @@ impl RibbonPrefs {
                 p.tools.truncate(MAX_TOOLS);
             }
         }
+        self.upgrade_home();
         if !self.tabs.iter().any(|t| t.id == self.active) { self.active = self.tabs[0].id; }
         self.editor_open = false;
         self.selected_tab = 0;
@@ -554,12 +611,16 @@ fn panel_menu(ui: &mut Ui, p: &mut RibbonPanel) {
 /// three equal rows, and a large tool starts a new column. Unlike nested Ui
 /// layouts, no text width or partial column can change the vertical baseline.
 fn grid_slots(tools: &[RibbonTool]) -> (Vec<Rect>, f32) {
-    let mut slots = Vec::with_capacity(tools.len());
+    layout_slots(tools.iter().map(|t| t.large))
+}
+
+fn layout_slots(flags: impl Iterator<Item = bool>) -> (Vec<Rect>, f32) {
+    let mut slots = Vec::with_capacity(flags.size_hint().0);
     let mut x = 0.0f32;
     let mut row = 0usize;
     let mut width = 0.0f32;
-    for tool in tools {
-        if tool.large {
+    for large in flags {
+        if large {
             if row != 0 { x += SMALL + GAP; row = 0; }
             let rect = Rect::from_min_size(pos2(x,0.0),vec2(LARGE,BODY_HEIGHT));
             width = rect.right();
@@ -613,7 +674,15 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
         icons::paint(ui.painter(),icon_rect,tool.icon(),!enabled);
         if tool.large {
             let label_rect = Rect::from_min_max(pos2(rect.left()+2.0,rect.top()+47.0),pos2(rect.right()-2.0,rect.bottom()-3.0));
-            fitted_text(ui.painter(),label_rect,&item.label,if enabled { t.text } else { t.text_faint });
+            let color = if enabled { t.text } else { t.text_faint };
+            let label = item.label.as_str();
+            if let Some((first, second)) = label.rsplit_once(' ') {
+                let mid = rect.bottom() - 16.0;
+                fitted_text(ui.painter(), Rect::from_min_max(pos2(label_rect.left(),mid-15.0),pos2(label_rect.right(),mid)), first, color);
+                fitted_text(ui.painter(), Rect::from_min_max(pos2(label_rect.left(),mid),pos2(label_rect.right(),mid+15.0)), second, color);
+            } else {
+                fitted_text(ui.painter(), label_rect, label, color);
+            }
         }
         icons::describe_control(ui,&response,&tip,None,false);
         if response.on_hover_text(&tip).clicked() && enabled {
@@ -622,18 +691,63 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
     });
 }
 
-fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
+#[derive(Clone, Copy, Default)]
+struct Fit {
+    compact: bool,
+    spare: f32,
+}
+
+fn panel_kinds(p: &RibbonPanel) -> &'static [SelectorKind] {
+    if p.show_selectors && !p.shared_tools {
+        SelectorKind::for_family(p.family.unwrap_or_else(|| infer_family(p)))
+    } else { &[] }
+}
+
+impl Fit {
+    fn selector_width(self) -> f32 { if self.compact { 142.0 } else { SELECTOR_WIDTH } }
+    fn width(self, body: f32, selectors: bool) -> f32 {
+        let extra = if selectors { self.selector_width() + PADDING } else { 0.0 };
+        (body + extra + 2.0 * PADDING).max(if self.compact { 88.0 } else { 104.0 }) + self.spare
+    }
+}
+
+const PANEL_GAP: f32 = 3.0;
+
+fn fit_tab(tab: &RibbonTab, shared: usize, available: f32) -> Fit {
+    let mut fit = Fit::default();
+    for compact in [false, true] {
+        fit.compact = compact;
+        let mut used = 0.0;
+        let mut count = 0;
+        for p in tab.panels.iter().filter(|p| p.place == Place::Ribbon) {
+            let body = if p.shared_tools {
+                layout_slots((0..shared).map(|_| false)).1
+            } else {
+                layout_slots(p.tools.iter().map(|t| t.large && !compact)).1
+            };
+            if count > 0 { used += PANEL_GAP; }
+            used += fit.width(body, !panel_kinds(p).is_empty());
+            count += 1;
+        }
+        if used <= available {
+            if count >= 4 { fit.spare = ((available - used) / count as f32).floor().min(68.0); }
+            break;
+        }
+    }
+    fit
+}
+
+fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     ui.push_id(p.id, |ui| {
-        let tools: Vec<RibbonTool> = if p.shared_tools {
+        let mut tools: Vec<RibbonTool> = if p.shared_tools {
             shared.iter().cloned().map(|button| RibbonTool { button, large: false, auto_icon: false }).collect()
         } else { p.tools.clone() };
+        if fit.compact { for t in &mut tools { t.large = false; } }
         let (slots,body_width) = grid_slots(&tools);
-        let kinds = if p.show_selectors && !p.shared_tools {
-            SelectorKind::for_family(p.family.unwrap_or_else(|| infer_family(p)))
-        } else { &[] };
-        let extra = if kinds.is_empty() { 0.0 } else { SELECTOR_WIDTH + PADDING };
-        let total_width = body_width + extra;
-        let width = (total_width + 2.0*PADDING).max(104.0);
+        let kinds = panel_kinds(p);
+        let width = fit.width(body_width, !kinds.is_empty());
+        let selector_width = fit.selector_width() + fit.spare;
+        let total_width = body_width + if kinds.is_empty() { 0.0 } else { selector_width + PADDING };
         let (rect,_) = ui.allocate_exact_size(vec2(width,PANEL_HEIGHT),Sense::hover());
         let t = crate::theme::Tokens::get();
         let painter = ui.painter().clone();
@@ -646,7 +760,7 @@ fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: Dr
             ribbon_tool_at(ui,slot.translate(origin),index,tool,ready,clicked);
         }
         if !kinds.is_empty() {
-            let column = Rect::from_min_size(pos2(origin.x+body_width+PADDING,origin.y),vec2(SELECTOR_WIDTH,BODY_HEIGHT));
+            let column = Rect::from_min_size(pos2(origin.x+body_width+PADDING,origin.y),vec2(selector_width,BODY_HEIGHT));
             selector_column(ui,column,kinds,choices,ready,changed);
         }
         if tools.is_empty() && kinds.is_empty() {
@@ -662,33 +776,44 @@ fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: Dr
 }
 
 fn ribbon_body(ui: &mut Ui, prefs: &mut RibbonPrefs, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: bool, vertical: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
-    ui.horizontal(|ui| {
-        ui.menu_button("Ribbon ▾", |ui| {
+    // Keep the tab strip and controls on a single line. Reserve the right
+    // edge for the controls so tabs can scroll without hiding the menu.
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(vec2(width, 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.menu_button("⋯", |ui| {
             if ui.button("Customize Ribbon...").clicked() { prefs.editor_open = true; ui.close(); }
+            ui.separator();
             for p in Place::WHOLE {
                 if ui.selectable_label(prefs.place == p, p.label()).clicked() { prefs.place = p; ui.close(); }
             }
-        });
-        if ui.button(if prefs.collapsed { "Expand" } else { "Collapse" }).clicked() { prefs.collapsed = !prefs.collapsed; }
-    });
-    egui::ScrollArea::horizontal().id_salt("ribbon_tabs").show(ui, |ui| {
-        ui.horizontal(|ui| {
-            for tab in &prefs.tabs {
-                if ui.selectable_label(prefs.active == tab.id, &tab.title).clicked() { prefs.active = tab.id; }
-            }
+        }).response.on_hover_text("Ribbon settings and docking");
+        if ui.button(if prefs.collapsed { "▾" } else { "▴" })
+            .on_hover_text(if prefs.collapsed { "Expand ribbon" } else { "Collapse ribbon" }).clicked() {
+            prefs.collapsed = !prefs.collapsed;
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            egui::ScrollArea::horizontal().id_salt("ribbon_tabs").show(ui, |ui| {
+                for tab in &prefs.tabs {
+                    let response = ui.selectable_label(prefs.active == tab.id, &tab.title);
+                    if response.clicked() || response.double_clicked() { prefs.active = tab.id; }
+                    if response.double_clicked() { prefs.collapsed = !prefs.collapsed; }
+                }
+            });
         });
     });
     if prefs.collapsed { return; }
-    ui.separator();
     let Some(tab) = prefs.tabs.iter_mut().find(|t| t.id == prefs.active) else { return };
     if vertical {
         egui::ScrollArea::both().id_salt("ribbon_vertical_body").show(ui, |ui| {
-            for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) { panel(ui,p,shared,choices,ready,clicked,changed); }
+            for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) { panel(ui,Fit::default(),p,shared,choices,ready,clicked,changed); }
         });
     } else {
-        egui::ScrollArea::horizontal().id_salt("ribbon_horizontal_body").show(ui, |ui| {
+        let fit = fit_tab(tab, shared.len(), ui.available_width());
+        egui::ScrollArea::horizontal().id_salt(("ribbon_horizontal_body", tab.id)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) { panel(ui,p,shared,choices,ready,clicked,changed); }
+                ui.spacing_mut().item_spacing.x = PANEL_GAP;
+                for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) { panel(ui,fit,p,shared,choices,ready,clicked,changed); }
             });
         });
     }
@@ -704,6 +829,51 @@ fn dock(place: Place, id: &str, size: f32) -> egui::Panel {
     }.exact_size(size).resizable(false).frame(egui::Frame::NONE.fill(crate::theme::Tokens::get().chrome))
 }
 
+const SIDE_WIDTH: f32 = 38.0;
+
+// Detached side panels act as toolbars, with one icon per row. Keep
+// selectors in the panel menu so they cannot widen the drawing gutter.
+fn side_panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: DrawingChoices<'_>,
+              ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
+    ui.push_id(p.id, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.menu_button("▾", |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if let Some(d) = choices && p.show_selectors && !p.shared_tools {
+                for &kind in SelectorKind::for_family(p.family.unwrap_or_else(|| infer_family(p))) {
+                    let current = kind.current(d);
+                    ui.menu_button(format!("{} · {}", kind.label(), current), |ui| {
+                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            ui.add_enabled_ui(ready, |ui| {
+                                for name in kind.sorted_names(d) {
+                                    if ui.selectable_label(name.eq_ignore_ascii_case(&current), name).clicked() {
+                                        *changed = Some((kind, name.to_owned()));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
+            }
+            panel_menu(ui, p);
+        }).response.on_hover_text(format!("{} · options and docking", p.title));
+        let mut draw = |index, mut tool: RibbonTool| {
+            tool.large = false;
+            let (rect, _) = ui.allocate_exact_size(vec2(30.0, 28.0), Sense::hover());
+            ribbon_tool_at(ui, rect, index, &tool, ready, clicked);
+        };
+        if p.shared_tools {
+            for (i, button) in shared.iter().enumerate() {
+                draw(i, RibbonTool { button: button.clone(), large: false, auto_icon: false });
+            }
+        } else {
+            for (i, tool) in p.tools.iter().enumerate() { draw(i, tool.clone()); }
+        }
+        ui.separator();
+    });
+}
+
 /// The ribbon and detached edge-docked panels are native widgets in the main window.
 pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     let ready = super::can_start(app);
@@ -715,7 +885,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     let mut clicked = None;
     let place = ribbon.place;
     if Place::EDGES.contains(&place) {
-        let size = if place.vertical() { if ribbon.collapsed { 128.0 } else { 270.0 } } else if ribbon.collapsed { 60.0 } else { 174.0 };
+        let size = if place.vertical() { if ribbon.collapsed { 128.0 } else { 270.0 } } else if ribbon.collapsed { 30.0 } else { 144.0 };
         dock(place, "cc_editable_ribbon", size).show(ui, |ui| {
             ribbon_body(ui,ribbon,shared,choices,ready,place.vertical(),&mut clicked,&mut changed);
         });
@@ -723,15 +893,19 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     for place in Place::EDGES {
         if !ribbon.tabs.iter().any(|t| t.panels.iter().any(|p| p.place == place)) { continue; }
         let id = format!("cc_ribbon_detached_{place:?}");
-        dock(place, &id, if place.vertical() { 242.0 } else { 130.0 }).show(ui, |ui| {
+        dock(place, &id, if place.vertical() { SIDE_WIDTH } else { 130.0 }).show(ui, |ui| {
             if place.vertical() {
-                egui::ScrollArea::both().show(ui, |ui| {
-                    for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,choices,ready,&mut clicked,&mut changed); }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) {
+                            side_panel(ui,p,shared,choices,ready,&mut clicked,&mut changed);
+                        }
+                    });
                 });
             } else {
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,choices,ready,&mut clicked,&mut changed); }
+                        for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,Fit::default(),p,shared,choices,ready,&mut clicked,&mut changed); }
                     });
                 });
             }
@@ -761,7 +935,7 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new(p.title.clone()).id(egui::Id::new(("cc_floating_ribbon_panel",p.id)))
             .open(&mut open).resizable(true).show(ctx, |ui| {
-                egui::ScrollArea::both().show(ui, |ui| panel(ui,p,shared,choices,ready,&mut clicked,&mut changed));
+                egui::ScrollArea::both().show(ui, |ui| panel(ui,Fit::default(),p,shared,choices,ready,&mut clicked,&mut changed));
             });
         if !open { p.place = Place::Ribbon; }
     }
@@ -970,6 +1144,45 @@ mod tests {
         assert!(r.tabs[0].panels.iter().any(|p| p.title == "Layers"));
         assert!(r.tabs[0].panels[0].tools.iter().any(|t| !t.large));
     }
+    #[test]
+    fn home_upgrades_once_and_keeps_detached_modify() {
+        let mut old = RibbonPrefs::default();
+        let home = &mut old.tabs[0];
+        home.panels.truncate(5);
+        home.panels.swap(2, 3);
+        home.panels[1].place = Place::Left;
+        let mut json = serde_json::to_value(old).unwrap();
+        json.as_object_mut().unwrap().remove("extendedHome");
+        let mut restored: RibbonPrefs = serde_json::from_value(json).unwrap();
+        restored.sanitize();
+        let home = &mut restored.tabs[0];
+        assert_eq!(home.panels[1].place, Place::Left);
+        assert_eq!(home.panels[2].title, "Annotation");
+        assert_eq!(home.panels[3].title, "Layers");
+        for title in ["Properties", "Utilities", "Clipboard"] {
+            let panel = home.panels.iter().find(|p| p.title == title).unwrap();
+            assert!(!panel.tools.is_empty());
+            assert!(panel.tools.iter().all(|t| super::super::known(&t.button.command)));
+        }
+        home.panels.pop();
+        let len = home.panels.len();
+        restored.sanitize();
+        assert_eq!(restored.tabs[0].panels.len(), len);
+    }
+
+    #[test]
+    fn home_fits_wide_and_compacts_without_changing_saved_tools() {
+        let mut prefs = RibbonPrefs::default();
+        let home = &mut prefs.tabs[0];
+        let original = fit_tab(home, 0, 1875.0);
+        assert!(!original.compact);
+        home.panels[1].place = Place::Left;
+        let detached = fit_tab(home, 0, 1875.0);
+        assert!(detached.spare > original.spare);
+        assert!(fit_tab(home, 0, 1280.0).compact);
+        assert!(home.panels[0].tools[0].large);
+    }
+
     #[test]
     fn edited_layout_round_trips() {
         let mut r = RibbonPrefs::default();
