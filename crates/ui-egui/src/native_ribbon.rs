@@ -1,5 +1,5 @@
 //! Editable ribbon tabs, panels and tools for the native workspace experiment.
-//! Docking is explicit (panel menus), with movable in-window floating windows.
+//! Drag a panel frame to dock, reorder or float it. Menus provide keyboard access.
 //! All command dispatch goes through the parent's native command path.
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
@@ -737,6 +737,112 @@ fn fit_tab(tab: &RibbonTab, shared: usize, available: f32) -> Fit {
     fit
 }
 
+// Drag state is per egui context. Commit only after all panels (including
+// floaters) have rendered so a moved tool never runs twice in one frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DropTarget {
+    Edge(Place),
+    Ribbon(Option<(u32, bool)>),
+    Float(egui::Pos2),
+}
+
+fn drop_target(screen: Rect, top: Option<Rect>, at: egui::Pos2,
+               over: Option<(u32, bool)>) -> Option<DropTarget> {
+    if !screen.contains(at) { return None; }
+    if let Some(neighbor) = over { return Some(DropTarget::Ribbon(Some(neighbor))); }
+    let threshold = 50.0_f32.min(screen.width() / 4.0).min(screen.height() / 4.0);
+    if at.y <= screen.top() + threshold { return Some(DropTarget::Edge(Place::Top)); }
+    if top.is_some_and(|r| r.contains(at)) { return Some(DropTarget::Ribbon(None)); }
+    if at.y >= screen.bottom() - threshold - 30.0 { return Some(DropTarget::Edge(Place::Bottom)); }
+    if at.x <= screen.left() + threshold { return Some(DropTarget::Edge(Place::Left)); }
+    if at.x >= screen.right() - threshold { return Some(DropTarget::Edge(Place::Right)); }
+    Some(DropTarget::Float(at))
+}
+
+fn relocate(r: &mut RibbonPrefs, id: u32, target: DropTarget) {
+    let Some((ti, pi)) = r.tabs.iter().enumerate().find_map(|(i, tab)|
+        tab.panels.iter().position(|p| p.id == id).map(|j| (i, j))) else { return };
+    match target {
+        DropTarget::Edge(edge) => r.tabs[ti].panels[pi].place = edge,
+        DropTarget::Float(_) => r.tabs[ti].panels[pi].place = Place::Floating,
+        DropTarget::Ribbon(over) => {
+            let tab = &mut r.tabs[ti];
+            tab.panels[pi].place = Place::Ribbon;
+            r.active = tab.id;
+            r.collapsed = false;
+            if let Some((neighbor, after)) = over
+                && neighbor != id
+                && let Some(j) = tab.panels.iter().position(|p| p.id == neighbor)
+            {
+                let p = tab.panels.remove(pi);
+                let insertion = j + usize::from(after) - usize::from(pi < j);
+                tab.panels.insert(insertion, p);
+            }
+        }
+    }
+}
+
+fn grip(ui: &mut Ui, p: &RibbonPanel, rect: Rect, vertical: bool) {
+    let response = ui.interact(rect, ui.id().with(("panel-grip", p.id)), Sense::drag())
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text(format!("Drag {} to a window edge, the ribbon or a floating position", p.title));
+    let color = if response.hovered() || response.dragged() {
+        egui::Color32::from_rgb(94, 184, 255)
+    } else { crate::theme::Tokens::get().text_dim };
+    for i in -1..=1 {
+        let offset = i as f32 * 4.0;
+        let delta = if vertical { vec2(0.0, offset) } else { vec2(offset, 0.0) };
+        ui.painter().circle_filled((if rect.width() > 42.0 { pos2(rect.left()+8.0, rect.center().y) } else { rect.center() }) + delta, 1.15, color);
+    }
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("cc-moving-panel"), p.id));
+    }
+}
+
+fn finish_drag(ctx: &egui::Context, r: &mut RibbonPrefs) {
+    let key = egui::Id::new("cc-moving-panel");
+    let Some(id) = ctx.data_mut(|d| d.get_temp::<u32>(key)) else { return };
+    let (released, cancel, held) = ctx.input(|i| (i.pointer.button_released(egui::PointerButton::Primary),
+        i.key_pressed(egui::Key::Escape), i.pointer.primary_down()));
+    if cancel || released || !held {
+        ctx.data_mut(|d| d.remove::<u32>(key));
+        if cancel || !released { return; }
+    }
+    let Some(at) = ctx.pointer_interact_pos() else { return };
+    let screen = ctx.content_rect();
+    let top = ctx.data_mut(|d| d.get_temp::<Rect>(egui::Id::new("cc-ribbon-top")));
+    let over = ctx.data_mut(|d| d.get_temp::<(u32,bool)>(egui::Id::new("cc-ribbon-neighbor")));
+    let Some(target) = drop_target(screen, top, at, over) else { return };
+    if released {
+        relocate(r, id, target);
+        if let DropTarget::Float(pos) = target {
+            let origin = pos2((pos.x - 48.0).max(screen.left()), (pos.y - PANEL_HEIGHT).max(screen.top()));
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(("cc-float-origin",id)), origin));
+        }
+        ctx.request_repaint();
+        return;
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, key));
+    let mut preview = screen;
+    let label = match target {
+        DropTarget::Edge(Place::Left) => { preview.max.x = screen.left()+SIDE_WIDTH; "Dock left" }
+        DropTarget::Edge(Place::Right) => { preview.min.x = screen.right()-SIDE_WIDTH; "Dock right" }
+        DropTarget::Edge(Place::Bottom) => { preview.min.y = screen.bottom()-SIDE_WIDTH-30.0; preview.max.y -= 30.0; "Dock bottom" }
+        DropTarget::Edge(_) => { preview.max.y = screen.top()+PANEL_HEIGHT; "Dock top" }
+        DropTarget::Ribbon(neighbor) => {
+            if let Some(rect) = top { preview = rect; }
+            if neighbor.is_some() { "Insert in ribbon" } else { "Return to ribbon" }
+        }
+        DropTarget::Float(_) => { preview = Rect::from_center_size(at, vec2(170.0, 56.0)); "Float panel" }
+    };
+    painter.rect_filled(preview, 2.0, egui::Color32::from_rgba_unmultiplied(60,150,255,65));
+    painter.rect_stroke(preview, 2.0, egui::Stroke::new(2.0, egui::Color32::LIGHT_BLUE), egui::StrokeKind::Inside);
+    let tip = pos2(at.x.clamp(screen.left()+screen.width().min(170.0)*0.5,
+        screen.right()-screen.width().min(170.0)*0.5), (at.y-22.0).max(screen.top()+18.0));
+    painter.rect_filled(Rect::from_center_size(tip, vec2(154.0, 26.0)), 4.0, egui::Color32::from_rgb(24,48,76));
+    painter.text(tip, Align2::CENTER_CENTER, label, egui::FontId::proportional(13.0), egui::Color32::WHITE);
+}
+
 fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     ui.push_id(p.id, |ui| {
         let mut tools: Vec<RibbonTool> = if p.shared_tools {
@@ -767,7 +873,21 @@ fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], c
             fitted_text(&painter,Rect::from_min_max(rect.min,pos2(rect.right(),footer_y)),"Empty panel",t.text_dim);
         }
         let label_rect = Rect::from_min_max(pos2(rect.left()+4.0,footer_y),pos2(rect.right()-25.0,rect.bottom()));
-        fitted_text(&painter,label_rect,&p.title,t.text_dim);
+        grip(ui, p, label_rect, true);
+        let mut caption = label_rect;
+        caption.min.x += 14.0;
+        fitted_text(&painter,caption,&p.title,t.text_dim);
+        if p.place == Place::Ribbon
+            && let Some(at) = ui.ctx().pointer_interact_pos()
+            && ui.clip_rect().intersect(rect).contains(at)
+            && let Some(moving) = ui.ctx().data_mut(|d| d.get_temp::<u32>(egui::Id::new("cc-moving-panel")))
+            && moving != p.id
+        {
+            let after = at.x > rect.center().x;
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("cc-ribbon-neighbor"), (p.id, after)));
+            let x = if after { rect.right()-1.0 } else { rect.left()+1.0 };
+            painter.line_segment([pos2(x,rect.top()), pos2(x,rect.bottom())], egui::Stroke::new(3.0,egui::Color32::LIGHT_BLUE));
+        }
         let menu_rect = Rect::from_min_max(pos2(rect.right()-25.0,footer_y+1.0),pos2(rect.right()-3.0,rect.bottom()-1.0));
         let mut menu = ui.new_child(egui::UiBuilder::new().id_salt("ribbon_panel_menu").max_rect(menu_rect).layout(egui::Layout::top_down(egui::Align::Center)));
         menu.spacing_mut().button_padding = vec2(3.0,1.0);
@@ -836,7 +956,11 @@ const SIDE_WIDTH: f32 = 38.0;
 fn side_panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: DrawingChoices<'_>,
               ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     ui.push_id(p.id, |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
+        let vertical = ui.layout().is_vertical();
+        let size = if vertical { vec2(30.0, 14.0) } else { vec2(14.0, 28.0) };
+        let (handle, _) = ui.allocate_exact_size(size, Sense::hover());
+        grip(ui, p, handle, !vertical);
+        ui.spacing_mut().item_spacing = vec2(1.0, 1.0);
         ui.menu_button("▾", |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             if let Some(d) = choices && p.show_selectors && !p.shared_tools {
@@ -874,6 +998,40 @@ fn side_panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choice
     });
 }
 
+fn icon_strip(ui: &mut Ui, edge: Place, r: &mut RibbonPrefs, shared: &[CommandButton],
+              choices: DrawingChoices<'_>, ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
+    let mut contents = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing = vec2(1.0, 1.0);
+        ui.menu_button("☰", |ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+            for tab in &r.tabs {
+                if ui.selectable_label(r.active == tab.id, &tab.title).clicked() {
+                    r.active = tab.id;
+                    r.collapsed = false;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button("Return ribbon to top").clicked() {
+                r.place = Place::Top;
+                r.collapsed = false;
+                ui.close();
+            }
+            if ui.button("Customize Ribbon…").clicked() { r.editor_open = true; ui.close(); }
+        }).response.on_hover_text("Ribbon tabs and docking");
+        if let Some(tab) = r.tabs.iter_mut().find(|t| t.id == r.active) {
+            for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) {
+                side_panel(ui, p, shared, choices, ready, clicked, changed);
+            }
+        }
+    };
+    if edge.vertical() {
+        egui::ScrollArea::vertical().show(ui, |ui| { ui.vertical_centered(&mut contents); });
+    } else {
+        egui::ScrollArea::horizontal().show(ui, |ui| { ui.horizontal(&mut contents); });
+    }
+}
+
 /// The ribbon and detached edge-docked panels are native widgets in the main window.
 pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     let ready = super::can_start(app);
@@ -883,17 +1041,27 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     let shared = &prefs.buttons;
     let ribbon = &mut prefs.ribbon;
     let mut clicked = None;
+    ui.ctx().data_mut(|d| {
+        d.remove::<Rect>(egui::Id::new("cc-ribbon-top"));
+        d.remove::<(u32,bool)>(egui::Id::new("cc-ribbon-neighbor"));
+    });
     let place = ribbon.place;
     if Place::EDGES.contains(&place) {
-        let size = if place.vertical() { if ribbon.collapsed { 128.0 } else { 270.0 } } else if ribbon.collapsed { 30.0 } else { 144.0 };
+        let size = if place != Place::Top { SIDE_WIDTH } else if ribbon.collapsed { 30.0 } else { 144.0 };
         dock(place, "cc_editable_ribbon", size).show(ui, |ui| {
-            ribbon_body(ui,ribbon,shared,choices,ready,place.vertical(),&mut clicked,&mut changed);
+            if place == Place::Top {
+                let bounds = ui.max_rect();
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("cc-ribbon-top"), bounds));
+                ribbon_body(ui,ribbon,shared,choices,ready,false,&mut clicked,&mut changed);
+            } else {
+                icon_strip(ui,place,ribbon,shared,choices,ready,&mut clicked,&mut changed);
+            }
         });
     }
     for place in Place::EDGES {
         if !ribbon.tabs.iter().any(|t| t.panels.iter().any(|p| p.place == place)) { continue; }
         let id = format!("cc_ribbon_detached_{place:?}");
-        dock(place, &id, if place.vertical() { SIDE_WIDTH } else { 130.0 }).show(ui, |ui| {
+        dock(place, &id, if place == Place::Top { 124.0 } else { SIDE_WIDTH }).show(ui, |ui| {
             if place.vertical() {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.vertical_centered(|ui| {
@@ -905,7 +1073,13 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
             } else {
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,Fit::default(),p,shared,choices,ready,&mut clicked,&mut changed); }
+                        for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) {
+                            if place == Place::Bottom {
+                                side_panel(ui,p,shared,choices,ready,&mut clicked,&mut changed);
+                            } else {
+                                panel(ui,Fit::default(),p,shared,choices,ready,&mut clicked,&mut changed);
+                            }
+                        }
                     });
                 });
             }
@@ -933,12 +1107,18 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
     }
     for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == Place::Floating) {
         let mut open = true;
-        egui::Window::new(p.title.clone()).id(egui::Id::new(("cc_floating_ribbon_panel",p.id)))
-            .open(&mut open).resizable(true).show(ctx, |ui| {
+        let key = egui::Id::new(("cc-float-origin",p.id));
+        let mut window = egui::Window::new(p.title.clone()).id(egui::Id::new(("cc_floating_ribbon_panel",p.id)));
+        if let Some(pos) = ctx.data_mut(|d| d.get_temp::<egui::Pos2>(key)) {
+            ctx.data_mut(|d| d.remove::<egui::Pos2>(key));
+            window = window.current_pos(pos);
+        }
+        window.open(&mut open).resizable(true).show(ctx, |ui| {
                 egui::ScrollArea::both().show(ui, |ui| panel(ui,Fit::default(),p,shared,choices,ready,&mut clicked,&mut changed));
             });
         if !open { p.place = Place::Ribbon; }
     }
+    finish_drag(ctx, ribbon);
     if let Some((kind,name)) = changed { apply_selector(app,kind,&name); }
     else if let Some(command) = clicked { super::activate(app, &command); }
 }
@@ -1136,6 +1316,38 @@ pub(super) fn editor(app: &mut crate::CadApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drop_zones_distinguish_edges_ribbon_and_canvas() {
+        let screen = Rect::from_min_size(pos2(0.0,0.0),vec2(1900.0,1000.0));
+        let top = Rect::from_min_size(pos2(0.0,70.0),vec2(1900.0,144.0));
+        for (pt, edge) in [(pos2(3.0,500.0),Place::Left), (pos2(1895.0,500.0),Place::Right),
+                           (pos2(400.0,4.0),Place::Top), (pos2(400.0,945.0),Place::Bottom)] {
+            assert_eq!(drop_target(screen,Some(top),pt,None), Some(DropTarget::Edge(edge)));
+        }
+        let middle = screen.center();
+        assert_eq!(drop_target(screen,Some(top),middle,None), Some(DropTarget::Float(middle)));
+        assert_eq!(drop_target(screen,Some(top),top.center(),None), Some(DropTarget::Ribbon(None)));
+        assert_eq!(drop_target(screen,Some(top),pos2(-2.0,55.0),None),None);
+    }
+
+    #[test]
+    fn panel_drag_reorders_and_survives_a_restart() {
+        let mut r = RibbonPrefs::default();
+        let id = r.tabs[0].panels[0].id;
+        let next = r.tabs[0].panels[1].id;
+        let count = r.tabs[0].panels[0].tools.len();
+        relocate(&mut r, id, DropTarget::Edge(Place::Bottom));
+        let mut saved: RibbonPrefs = serde_json::from_value(serde_json::to_value(r).unwrap()).unwrap();
+        saved.sanitize();
+        assert_eq!(saved.tabs[0].panels[0].place, Place::Bottom);
+        relocate(&mut saved, id, DropTarget::Ribbon(Some((next,true))));
+        assert_eq!(saved.tabs[0].panels[1].id, id);
+        assert_eq!(saved.tabs[0].panels[1].tools.len(), count);
+        assert_eq!(saved.tabs[0].panels[1].place, Place::Ribbon);
+        relocate(&mut saved, id, DropTarget::Ribbon(Some((next,false))));
+        assert_eq!(saved.tabs[0].panels[0].id, id);
+    }
+
     #[test]
     fn ribbon_defaults_have_compact_groups() {
         let r = RibbonPrefs::default();

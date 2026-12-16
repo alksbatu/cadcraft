@@ -159,6 +159,12 @@ pub struct Preferences {
     ribbon: native_ribbon::RibbonPrefs,
     buttons: Vec<CommandButton>,
     original_toolsets: bool,
+    startup_grid: bool,
+    startup_palettes: bool,
+    #[serde(skip)]
+    initialized: bool,
+    #[serde(skip)]
+    confirm_reset: bool,
     #[serde(skip)]
     editor_open: bool,
 }
@@ -175,6 +181,10 @@ impl Default for Preferences {
                 CommandButton::new("Compare", "COMPARE", Picture::Layers),
             ],
             original_toolsets: true,
+            startup_grid: false,
+            startup_palettes: false,
+            initialized: false,
+            confirm_reset: false,
             editor_open: false,
         }
     }
@@ -325,8 +335,60 @@ fn custom(ui: &mut Ui, buttons: &[CommandButton], labelled: bool, ready: bool, c
 
 /// A top strip for workspace selection and custom tools. The Original layout otherwise uses
 /// exactly the upstream drawing interface. Classic has compact side toolbars; Ribbon has tabs.
+fn apply_display_defaults(app: &mut CadApp) {
+    let prefs = &mut app.ui.native_workspaces;
+    app.session.settings.gridmode = prefs.startup_grid;
+    app.ui.show_palettes = prefs.startup_palettes;
+    prefs.initialized = true;
+}
+
+fn initialize_display(app: &mut CadApp) {
+    if !app.ui.native_workspaces.initialized {
+        apply_display_defaults(app);
+    }
+}
+
+fn reset_layout(app: &mut CadApp) {
+    let prefs = &mut app.ui.native_workspaces;
+    prefs.ribbon = Default::default();
+    prefs.startup_grid = false;
+    prefs.startup_palettes = false;
+    prefs.confirm_reset = false;
+    switch(app, Mode::Ribbon);
+    apply_display_defaults(app);
+}
+
+fn defaults_menu(app: &mut CadApp, ui: &mut Ui) {
+    ui.strong("Show at startup");
+    ui.checkbox(&mut app.ui.native_workspaces.startup_grid, "Grid");
+    ui.checkbox(&mut app.ui.native_workspaces.startup_palettes, "Layers and Properties");
+    if ui.button("Apply now").clicked() {
+        apply_display_defaults(app);
+        ui.close();
+    }
+    ui.separator();
+    if ui.button("Restore default ribbon and display…").clicked() {
+        app.ui.native_workspaces.confirm_reset = true;
+    }
+    if app.ui.native_workspaces.confirm_reset {
+        ui.label("Replace custom tabs and panels?");
+        ui.small("Keeps My Tools. Turns off grid and palettes.");
+        ui.horizontal(|ui| {
+            if ui.button("Restore").clicked() {
+                reset_layout(app);
+                ui.close();
+            }
+            if ui.button("Cancel").clicked() {
+                app.ui.native_workspaces.confirm_reset = false;
+            }
+        });
+    }
+}
+
 pub fn bottom(app: &mut CadApp, ui: &mut Ui) {
-    let mut mode = app.ui.native_workspaces.mode;
+    initialize_display(app);
+    let initial_mode = app.ui.native_workspaces.mode;
+    let mut mode = initial_mode;
     egui::Panel::bottom("cc_workspace_bottom_left").exact_size(30.0).resizable(false)
         .frame(egui::Frame::NONE.fill(Tokens::get().chrome)).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
@@ -348,9 +410,11 @@ pub fn bottom(app: &mut CadApp, ui: &mut Ui) {
                     }
                 });
                 if ui.button("My Tools...").clicked() { app.ui.native_workspaces.editor_open = true; }
+                let defaults = ui.menu_button("Defaults ▾", |ui| defaults_menu(app, ui));
+                if defaults.inner.is_none() { app.ui.native_workspaces.confirm_reset = false; }
             });
         });
-    switch(app,mode);
+    if mode != initial_mode { switch(app,mode); }
 }
 
 pub fn top(app: &mut CadApp, ui: &mut Ui) {
@@ -506,6 +570,27 @@ mod tests {
         assert_eq!(restored.mode, Mode::Ribbon);
         assert_eq!(restored.tab, Tab::Annotate);
         assert_eq!(restored.buttons, prefs.buttons);
+    }
+
+    #[test]
+    fn display_defaults_are_applied_once_and_can_be_changed() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        restore(&mut app, &serde_json::json!({"mode":"ribbon"}));
+        initialize_display(&mut app);
+        assert!(!app.session.settings.gridmode && !app.ui.show_palettes);
+        app.session.settings.gridmode = true;
+        app.ui.show_palettes = true;
+        initialize_display(&mut app);
+        assert!(app.session.settings.gridmode && app.ui.show_palettes);
+        app.ui.native_workspaces.startup_grid = true;
+        let mut other = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        other.load_prefs(&app.prefs_json());
+        initialize_display(&mut other);
+        assert!(other.session.settings.gridmode && !other.ui.show_palettes);
+        let buttons = other.ui.native_workspaces.buttons.clone();
+        reset_layout(&mut other);
+        assert_eq!(buttons, other.ui.native_workspaces.buttons);
+        assert!(!other.session.settings.gridmode && !other.ui.show_palettes);
     }
 
     #[test]
