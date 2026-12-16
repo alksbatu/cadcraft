@@ -221,43 +221,40 @@ impl SelectorKind {
     }
 }
 
-const SELECTOR_KINDS: [SelectorKind;6] = [SelectorKind::Layer,SelectorKind::Linetype,SelectorKind::Text,SelectorKind::Dimension,SelectorKind::Leader,SelectorKind::Table];
 const SELECTOR_WIDTH: f32 = 196.0;
 
-struct SelectorList {
-    kind: SelectorKind,
-    current: String,
-    names: Vec<String>,
+// Borrow only the active document for this UI pass. A Start tab may hide
+// an open drawing. Never retain document data in workspace preferences.
+type DrawingChoices<'a> = Option<&'a cadcraft_doc::Drawing>;
+
+fn drawing_choices(session: &cadcraft_engine::Session, start_tab: bool) -> DrawingChoices<'_> {
+    if start_tab { None } else { session.doc().ok() }
 }
 
-/// Take one read-only snapshot per ribbon pass; never persist drawing-specific
-/// names in the workspace preferences or create styles just by drawing the UI.
-#[derive(Default)]
-struct DrawingChoices(Vec<SelectorList>);
-impl DrawingChoices {
-    fn capture(app: &crate::CadApp) -> Self {
-        let Ok(d) = app.session.doc() else { return Self::default() };
-        if app.ui.start_tab { return Self::default(); }
-        let mut out = Vec::new();
-        for kind in SELECTOR_KINDS {
-            let (var,fallback) = kind.variable();
-            let mut names: Vec<String> = match kind {
-                SelectorKind::Layer => d.layers.iter().map(|s| s.name.clone()).collect(),
-                SelectorKind::Linetype => ["ByLayer","ByBlock"].into_iter().map(String::from)
-                    .chain(d.linetypes.iter().map(|s| s.name.clone())).collect(),
-                SelectorKind::Text => d.text_styles.iter().map(|s| s.name.clone()).collect(),
-                SelectorKind::Dimension => d.dim_styles.iter().map(|s| s.name.clone()).collect(),
-                SelectorKind::Leader => d.mleader_styles.iter().map(|s| s.name.clone()).collect(),
-                SelectorKind::Table => d.table_styles.iter().map(|s| s.name.clone()).collect(),
-            };
-            names.sort_by_cached_key(|s| s.to_lowercase());
-            names.dedup_by(|a,b| a.eq_ignore_ascii_case(b));
-            out.push(SelectorList { kind,current:d.header.str(var,fallback),names });
-        }
-        Self(out)
+impl SelectorKind {
+    fn current(self, d: &cadcraft_doc::Drawing) -> String {
+        let (var, fallback) = self.variable();
+        d.header.str(var, fallback)
     }
-    fn get(&self, kind: SelectorKind) -> Option<&SelectorList> {
-        self.0.iter().find(|s| s.kind == kind)
+
+    fn names(self, d: &cadcraft_doc::Drawing) -> Box<dyn Iterator<Item = &str> + '_> {
+        match self {
+            Self::Layer => Box::new(d.layers.iter().map(|s| s.name.as_str())),
+            Self::Linetype => Box::new(["ByLayer", "ByBlock"].into_iter()
+                .chain(d.linetypes.iter().map(|s| s.name.as_str()))),
+            Self::Text => Box::new(d.text_styles.iter().map(|s| s.name.as_str())),
+            Self::Dimension => Box::new(d.dim_styles.iter().map(|s| s.name.as_str())),
+            Self::Leader => Box::new(d.mleader_styles.iter().map(|s| s.name.as_str())),
+            Self::Table => Box::new(d.table_styles.iter().map(|s| s.name.as_str())),
+        }
+    }
+
+    // Only build a sorted list while the corresponding popup is open.
+    fn sorted_names(self, d: &cadcraft_doc::Drawing) -> Vec<&str> {
+        let mut names: Vec<_> = self.names(d).collect();
+        names.sort_by_cached_key(|s| s.to_ascii_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        names
     }
 }
 
@@ -265,14 +262,15 @@ type SelectorChange = (SelectorKind,String);
 
 fn apply_selector(app: &mut crate::CadApp, kind: SelectorKind, name: &str) {
     if !super::can_start(app) { return; }
-    let choices = DrawingChoices::capture(app);
-    let Some(list) = choices.get(kind) else { return; };
-    if !list.names.iter().any(|n| n == name) || list.current == name { return; }
+    let Ok(d) = app.session.doc() else { return };
+    if kind.current(d).eq_ignore_ascii_case(name) || !kind.names(d).any(|n| n == name) {
+        return;
+    }
     let (command,params) = kind.command(name);
     let _ = app.run(command,params);
 }
 
-fn selector_column(ui: &mut Ui, rect: Rect, kinds: &[SelectorKind], choices: &DrawingChoices, ready: bool, changed: &mut Option<SelectorChange>) {
+fn selector_column(ui: &mut Ui, rect: Rect, kinds: &[SelectorKind], choices: DrawingChoices<'_>, ready: bool, changed: &mut Option<SelectorChange>) {
     // One or two equal-height rows; their layout never alters the panel grid.
     let row_height = BODY_HEIGHT / 2.0;
     for (i, &kind) in kinds.iter().enumerate() {
@@ -283,21 +281,20 @@ fn selector_column(ui: &mut Ui, rect: Rect, kinds: &[SelectorKind], choices: &Dr
         cell.set_clip_rect(ui.clip_rect().intersect(row));
         cell.spacing_mut().item_spacing.y = 0.0;
         cell.small(kind.label());
-        let data = choices.get(kind);
-        let current = data.map(|s| s.current.as_str()).unwrap_or("No drawing");
+        let current = choices.map(|d| kind.current(d)).unwrap_or_else(|| "No drawing".to_owned());
         let short = if current.chars().count() > 24 {
             format!("{}…",current.chars().take(23).collect::<String>())
         } else { current.to_owned() };
-        cell.add_enabled_ui(ready && data.is_some_and(|s| !s.names.is_empty()), |ui| {
+        cell.add_enabled_ui(ready && choices.is_some_and(|d| kind.names(d).next().is_some()), |ui| {
             let combo = egui::ComboBox::from_id_salt("current")
                 .width((row.width()-4.0).max(20.0))
                 .selected_text(short)
                 .show_ui(ui, |ui| {
                     // A project may contain hundreds of named layers and styles.
-                    if let Some(list) = data {
-                        for name in &list.names {
-                            if ui.selectable_label(name == &list.current,name).clicked() {
-                                *changed = Some((kind,name.clone()));
+                    if let Some(d) = choices {
+                        for name in kind.sorted_names(d) {
+                            if ui.selectable_label(name.eq_ignore_ascii_case(&current), name).clicked() {
+                                *changed = Some((kind, name.to_owned()));
                                 ui.close();
                             }
                         }
@@ -625,7 +622,7 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
     });
 }
 
-fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: &DrawingChoices, ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
+fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     ui.push_id(p.id, |ui| {
         let tools: Vec<RibbonTool> = if p.shared_tools {
             shared.iter().cloned().map(|button| RibbonTool { button, large: false, auto_icon: false }).collect()
@@ -644,7 +641,7 @@ fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: &D
         painter.rect_stroke(rect,2.0,egui::Stroke::new(1.0,t.border),egui::StrokeKind::Inside);
         let footer_y = rect.bottom()-FOOTER_HEIGHT;
         painter.line_segment([pos2(rect.left(),footer_y),pos2(rect.right(),footer_y)],egui::Stroke::new(1.0,t.border));
-        let origin = vec2(rect.center().x-total_width*0.5,rect.top()+PADDING);
+        let origin = vec2(rect.center().x - total_width * 0.5, rect.top() + PADDING);
         for (index,(slot,tool)) in slots.into_iter().zip(&tools).enumerate() {
             ribbon_tool_at(ui,slot.translate(origin),index,tool,ready,clicked);
         }
@@ -664,7 +661,7 @@ fn panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: &D
     });
 }
 
-fn ribbon_body(ui: &mut Ui, prefs: &mut RibbonPrefs, shared: &[CommandButton], choices: &DrawingChoices, ready: bool, vertical: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
+fn ribbon_body(ui: &mut Ui, prefs: &mut RibbonPrefs, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: bool, vertical: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     ui.horizontal(|ui| {
         ui.menu_button("Ribbon ▾", |ui| {
             if ui.button("Customize Ribbon...").clicked() { prefs.editor_open = true; ui.close(); }
@@ -710,7 +707,7 @@ fn dock(place: Place, id: &str, size: f32) -> egui::Panel {
 /// The ribbon and detached edge-docked panels are native widgets in the main window.
 pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     let ready = super::can_start(app);
-    let choices = DrawingChoices::capture(app);
+    let choices = drawing_choices(&app.session, app.ui.start_tab);
     let mut changed = None;
     let prefs = &mut app.ui.native_workspaces;
     let shared = &prefs.buttons;
@@ -720,7 +717,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     if Place::EDGES.contains(&place) {
         let size = if place.vertical() { if ribbon.collapsed { 128.0 } else { 270.0 } } else if ribbon.collapsed { 60.0 } else { 174.0 };
         dock(place, "cc_editable_ribbon", size).show(ui, |ui| {
-            ribbon_body(ui,ribbon,shared,&choices,ready,place.vertical(),&mut clicked,&mut changed);
+            ribbon_body(ui,ribbon,shared,choices,ready,place.vertical(),&mut clicked,&mut changed);
         });
     }
     for place in Place::EDGES {
@@ -729,12 +726,12 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
         dock(place, &id, if place.vertical() { 242.0 } else { 130.0 }).show(ui, |ui| {
             if place.vertical() {
                 egui::ScrollArea::both().show(ui, |ui| {
-                    for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,&choices,ready,&mut clicked,&mut changed); }
+                    for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,choices,ready,&mut clicked,&mut changed); }
                 });
             } else {
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,&choices,ready,&mut clicked,&mut changed); }
+                        for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == place) { panel(ui,p,shared,choices,ready,&mut clicked,&mut changed); }
                     });
                 });
             }
@@ -746,7 +743,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
 
 pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
     let ready = super::can_start(app);
-    let choices = DrawingChoices::capture(app);
+    let choices = drawing_choices(&app.session, app.ui.start_tab);
     let mut changed = None;
     let prefs = &mut app.ui.native_workspaces;
     let shared = &prefs.buttons;
@@ -756,7 +753,7 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new("Ribbon").id(egui::Id::new("cc_floating_ribbon"))
             .open(&mut open).default_width(840.0).resizable(true).show(ctx, |ui| {
-                ribbon_body(ui,ribbon,shared,&choices,ready,false,&mut clicked,&mut changed);
+                ribbon_body(ui,ribbon,shared,choices,ready,false,&mut clicked,&mut changed);
             });
         if !open { ribbon.place = Place::Top; }
     }
@@ -764,7 +761,7 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new(p.title.clone()).id(egui::Id::new(("cc_floating_ribbon_panel",p.id)))
             .open(&mut open).resizable(true).show(ctx, |ui| {
-                egui::ScrollArea::both().show(ui, |ui| panel(ui,p,shared,&choices,ready,&mut clicked,&mut changed));
+                egui::ScrollArea::both().show(ui, |ui| panel(ui,p,shared,choices,ready,&mut clicked,&mut changed));
             });
         if !open { p.place = Place::Ribbon; }
     }
@@ -1010,25 +1007,45 @@ mod tests {
     fn selector_reads_active_drawing_and_switches_existing_dimension_style() {
         use serde_json::json;
         let mut app = crate::CadApp::new(cadcraft_engine::Session::new(),crate::Services::default());
-        assert!(DrawingChoices::capture(&app).0.is_empty());
-        app.session.new_drawing(false);
+        let kind = SelectorKind::Dimension;
+        let current = |app: &crate::CadApp| kind.current(app.session.doc().unwrap());
+        let original = current(&app);
+        assert!(drawing_choices(&app.session, app.ui.start_tab).is_some());
+        app.run("dimstyle", json!({"name":"Test 5 1","current":false})).unwrap();
+        let count = app.session.doc().unwrap().dim_styles.len();
+        assert!(kind.sorted_names(app.session.doc().unwrap()).contains(&"Test 5 1"));
+
+        app.ui.start_tab = true;
+        assert!(drawing_choices(&app.session, app.ui.start_tab).is_none());
+        apply_selector(&mut app, kind, "Test 5 1");
+        assert_eq!(current(&app), original);
         app.ui.start_tab = false;
-        app.run("dimstyle",json!({"name":"Test 5 1","current":false})).unwrap();
-        let before = DrawingChoices::capture(&app);
-        let dims = before.get(SelectorKind::Dimension).unwrap();
-        assert!(dims.names.iter().any(|n| n == "Test 5 1"));
-        let count = dims.names.len();
-        apply_selector(&mut app,SelectorKind::Dimension,"Test 5 1");
-        let after = DrawingChoices::capture(&app);
-        let dims = after.get(SelectorKind::Dimension).unwrap();
-        assert_eq!(dims.current,"Test 5 1");
-        assert_eq!(dims.names.len(),count);
-        apply_selector(&mut app,SelectorKind::Dimension,"Nonexistent style");
-        let after = DrawingChoices::capture(&app);
-        assert_eq!(after.get(SelectorKind::Dimension).unwrap().current,"Test 5 1");
+
+        apply_selector(&mut app, kind, "Test 5 1");
+        assert_eq!(current(&app), "Test 5 1");
+        apply_selector(&mut app, kind, "Nonexistent style");
+        assert_eq!(current(&app), "Test 5 1");
+        assert_eq!(app.session.doc().unwrap().dim_styles.len(), count);
+
         app.cmd.buffer = "LINE".into();
-        apply_selector(&mut app,SelectorKind::Dimension,"Standard");
-        assert_eq!(DrawingChoices::capture(&app).get(SelectorKind::Dimension).unwrap().current,"Test 5 1");
+        apply_selector(&mut app, kind, &original);
+        assert_eq!(current(&app), "Test 5 1");
+    }
+
+    #[test]
+    fn selectors_follow_document_switches_without_copying_styles() {
+        use serde_json::json;
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let kind = SelectorKind::Dimension;
+        app.run("dimstyle", json!({"name":"First drawing","current":true})).unwrap();
+        app.session.new_drawing(false);
+        let initial = kind.current(app.session.doc().unwrap());
+        apply_selector(&mut app, kind, "First drawing");
+        let second = app.session.doc().unwrap();
+        assert_eq!(kind.current(second), initial);
+        assert!(!kind.names(second).any(|n| n == "First drawing"));
+        app.session.execute("document.switch", &json!({"index":0})).unwrap();
+        assert_eq!(kind.current(app.session.doc().unwrap()), "First drawing");
     }
 
     #[test]
