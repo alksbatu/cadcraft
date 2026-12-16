@@ -1,4 +1,4 @@
-name: Native Workspaces - Windows portable test
+name: AKSCad V7 - Windows portable test
 
 on:
   push:
@@ -41,6 +41,8 @@ jobs:
       - name: Verify workspace tests
         shell: pwsh
         run: |
+          cargo +1.95.0 test --locked --release -p cadcraft-engine --lib tangent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib native_workspaces::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -54,19 +56,26 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = 'dist/CADCraft-Workspace-Experiment'
+          $out = 'dist/AKSCad-V7'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          Copy-Item target/release/cadcraft.exe $out/
+          Copy-Item target/release/cadcraft.exe "$out/AKSCad.exe"
+          $info = (Get-Item "$out/AKSCad.exe").VersionInfo
+          if ($info.ProductName -ne "AKSCad") { throw "Unexpected product name" }
+          Write-Host "Product name verified: $($info.ProductName)"
           New-Item -ItemType File -Path "$out/portable.txt" -Force | Out-Null
           Copy-Item LICENSE-MIT,LICENSE-APACHE,NOTICE,ATTRIBUTION.md,Cargo.lock -Destination $out
           if (Test-Path licenses) { Copy-Item licenses "$out/licenses" -Recurse }
           @"
-          CADCraft Workspace Experiment - unsigned Windows x64 test build
+          AKSCad V7 - unsigned Windows x64 test build
           Unofficial modified version, based on CADCraft by its original contributors.
           Source: https://github.com/alksbatu/cadcraft/tree/$env:CADCRAFT_BUILD_SHA
           Upstream: https://github.com/storytold/cadcraft
-          Extract the entire ZIP to a separate writable folder and run cadcraft.exe.
+          Extract the entire ZIP to a separate writable folder and run AKSCad.exe.
           Choose Original, Classic or Ribbon using the Workspace switcher.
+          Object Snap appears on the right. Drag the dotted grip to move it.
+          From Workspace > Object Snap toolbar you can hide or restore it.
+          Start LINE, pick the first point, click Tangent, then pick an arc or circle.
+          An override applies to one point only. F3 controls running snaps separately.
           Use My Tools to add buttons for native commands or already loaded LISP commands.
           Settings are stored in the adjacent CADCraftData directory.
           Do not replace the official installation. Test using copies of drawings only.
@@ -75,13 +84,13 @@ jobs:
           Optional external font bundle is not included.
           See the included license and notice files for third-party source and attribution.
           "@ | Set-Content "$out/README-EXPERIMENT.txt" -Encoding utf8
-          Get-FileHash "$out/cadcraft.exe" -Algorithm SHA256 | Format-List | Out-String | Set-Content "$out/SHA256.txt"
+          Get-FileHash "$out/AKSCad.exe" -Algorithm SHA256 | Format-List | Out-String | Set-Content "$out/SHA256.txt"
 
       - name: Upload downloadable Windows ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: CADCraft-Workspace-Experiment-Windows-x64
-          path: dist/CADCraft-Workspace-Experiment/
+          name: AKSCad-V7-Windows-x64
+          path: dist/AKSCad-V7/
           if-no-files-found: error
           compression-level: 6
           retention-days: 14

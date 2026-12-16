@@ -47,14 +47,17 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    println!("cargo:rerun-if-env-changed=CADCRAFT_WORKSPACE_EXPERIMENT");
+    println!("cargo:rerun-if-changed=../../assets/app-icon/AKSCad.ico");
+    let aks = std::env::var_os("CADCRAFT_WORKSPACE_EXPERIMENT").is_some() && !nightly;
     let mut res = winresource::WindowsResource::new();
-    res.set_icon(build_channel::windows_icon_path(nightly))
-        .set("ProductName", if nightly { "CADCraft Nightly" } else { "CADCraft" })
-        .set("FileDescription", if nightly { "CADCraft Nightly computer-aided design" } else { "CADCraft computer-aided design" })
-        .set("CompanyName", "Learning Machines LLC")
+    res.set_icon(if aks { "../../assets/app-icon/AKSCad.ico" } else { build_channel::windows_icon_path(nightly) })
+        .set("ProductName", if aks { "AKSCad" } else if nightly { "CADCraft Nightly" } else { "CADCraft" })
+        .set("FileDescription", if aks { "AKSCad V7" } else if nightly { "CADCraft Nightly computer-aided design" } else { "CADCraft computer-aided design" })
+        .set("CompanyName", if aks { "ALKALSAN" } else { "Learning Machines LLC" })
         .set("LegalCopyright", "Copyright (c) 2026 ArtCraft Team and the CADCraft contributors. MIT OR Apache-2.0.")
-        .set("OriginalFilename", "cadcraft.exe")
-        .set("InternalName", "cadcraft");
+        .set("OriginalFilename", if aks { "AKSCad.exe" } else { "cadcraft.exe" })
+        .set("InternalName", if aks { "AKSCad" } else { "cadcraft" });
     if nightly {
         // The Launcher verifies the PE ProductVersion against the exact feed identity, not FileVersion.
         res.set("ProductVersion", &built_version);

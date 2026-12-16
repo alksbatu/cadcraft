@@ -13,6 +13,8 @@ use crate::theme::Tokens;
 
 #[path = "native_ribbon.rs"]
 mod native_ribbon;
+#[path = "object_snap_toolbar.rs"]
+mod object_snaps;
 
 const MAX_BUTTONS: usize = 32;
 pub const EXPERIMENTAL_BUILD: bool = option_env!("CADCRAFT_WORKSPACE_EXPERIMENT").is_some();
@@ -157,6 +159,7 @@ pub struct Preferences {
     pub mode: Mode,
     tab: Tab,
     ribbon: native_ribbon::RibbonPrefs,
+    snaps: object_snaps::Dock,
     buttons: Vec<CommandButton>,
     original_toolsets: bool,
     startup_grid: bool,
@@ -175,6 +178,7 @@ impl Default for Preferences {
             mode: Mode::Original,
             tab: Tab::Home,
             ribbon: Default::default(),
+            snaps: Default::default(),
             buttons: vec![
                 CommandButton::new("Measure", "DIST", Picture::Measure),
                 CommandButton::new("Match", "MATCHPROP", Picture::Modify),
@@ -351,6 +355,7 @@ fn initialize_display(app: &mut CadApp) {
 fn reset_layout(app: &mut CadApp) {
     let prefs = &mut app.ui.native_workspaces;
     prefs.ribbon = Default::default();
+    prefs.snaps = Default::default();
     prefs.startup_grid = false;
     prefs.startup_palettes = false;
     prefs.confirm_reset = false;
@@ -400,6 +405,7 @@ pub fn bottom(app: &mut CadApp, ui: &mut Ui) {
                         }
                     }
                     ui.separator();
+                    ui.menu_button("Object Snap toolbar", |ui| object_snaps::menu(ui, &mut app.ui.native_workspaces.snaps));
                     if ui.button("My Tools...").clicked() {
                         app.ui.native_workspaces.editor_open = true;
                         ui.close();
@@ -457,6 +463,7 @@ pub fn top(app: &mut CadApp, ui: &mut Ui) {
 }
 
 pub fn sides(app: &mut CadApp, ui: &mut Ui) {
+    object_snaps::docked(app,ui);
     if app.ui.native_workspaces.mode != Mode::Classic || app.ui.start_tab || app.session.docs.is_empty() {
         return;
     }
@@ -499,6 +506,7 @@ pub fn sides(app: &mut CadApp, ui: &mut Ui) {
 /// Restoring settings never runs a command or loads a LISP file.
 pub fn editor(app: &mut CadApp, ctx: &egui::Context) {
     if app.ui.native_workspaces.mode == Mode::Ribbon { native_ribbon::floating(app,ctx); }
+    object_snaps::floating(app,ctx);
     native_ribbon::editor(app,ctx);
     if !app.ui.native_workspaces.editor_open {
         return;

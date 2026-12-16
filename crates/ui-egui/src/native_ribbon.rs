@@ -787,7 +787,7 @@ fn grip(ui: &mut Ui, p: &RibbonPanel, rect: Rect, vertical: bool) {
         .on_hover_cursor(egui::CursorIcon::Grab)
         .on_hover_text(format!("Drag {} to a window edge, the ribbon or a floating position", p.title));
     let color = if response.hovered() || response.dragged() {
-        egui::Color32::from_rgb(94, 184, 255)
+        egui::Color32::from_rgb(235, 190, 141)
     } else { crate::theme::Tokens::get().text_dim };
     for i in -1..=1 {
         let offset = i as f32 * 4.0;
@@ -835,11 +835,11 @@ fn finish_drag(ctx: &egui::Context, r: &mut RibbonPrefs) {
         }
         DropTarget::Float(_) => { preview = Rect::from_center_size(at, vec2(170.0, 56.0)); "Float panel" }
     };
-    painter.rect_filled(preview, 2.0, egui::Color32::from_rgba_unmultiplied(60,150,255,65));
-    painter.rect_stroke(preview, 2.0, egui::Stroke::new(2.0, egui::Color32::LIGHT_BLUE), egui::StrokeKind::Inside);
+    painter.rect_filled(preview, 2.0, egui::Color32::from_rgba_unmultiplied(202,155,108,65));
+    painter.rect_stroke(preview, 2.0, egui::Stroke::new(2.0, crate::theme::Tokens::get().icon_accent), egui::StrokeKind::Inside);
     let tip = pos2(at.x.clamp(screen.left()+screen.width().min(170.0)*0.5,
         screen.right()-screen.width().min(170.0)*0.5), (at.y-22.0).max(screen.top()+18.0));
-    painter.rect_filled(Rect::from_center_size(tip, vec2(154.0, 26.0)), 4.0, egui::Color32::from_rgb(24,48,76));
+    painter.rect_filled(Rect::from_center_size(tip, vec2(154.0, 26.0)), 4.0, egui::Color32::from_rgb(58,53,49));
     painter.text(tip, Align2::CENTER_CENTER, label, egui::FontId::proportional(13.0), egui::Color32::WHITE);
 }
 
@@ -886,7 +886,7 @@ fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], c
             let after = at.x > rect.center().x;
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("cc-ribbon-neighbor"), (p.id, after)));
             let x = if after { rect.right()-1.0 } else { rect.left()+1.0 };
-            painter.line_segment([pos2(x,rect.top()), pos2(x,rect.bottom())], egui::Stroke::new(3.0,egui::Color32::LIGHT_BLUE));
+            painter.line_segment([pos2(x,rect.top()), pos2(x,rect.bottom())], egui::Stroke::new(3.0,crate::theme::Tokens::get().icon_accent));
         }
         let menu_rect = Rect::from_min_max(pos2(rect.right()-25.0,footer_y+1.0),pos2(rect.right()-3.0,rect.bottom()-1.0));
         let mut menu = ui.new_child(egui::UiBuilder::new().id_salt("ribbon_panel_menu").max_rect(menu_rect).layout(egui::Layout::top_down(egui::Align::Center)));

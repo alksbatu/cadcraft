@@ -338,7 +338,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 fn about(ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
     let tab_id = egui::Id::unique("about_tab");
-    egui::Window::new(crate::tl!("About CADCraft"))
+    egui::Window::new(format!("About {}",crate::os_window::drawn_name()))
         .id(egui::Id::unique("About CADCraft"))
         .open(open)
         .default_size(vec2(820.0, 420.0))
@@ -360,6 +360,7 @@ fn about(ctx: &egui::Context, open: &mut bool) {
                 _ => {
                     // The channel name, so a Nightly bug report names the channel it came from.
                     ui.heading(crate::os_window::drawn_name());
+                    ui.label("V7 · Based on CADCraft");
                     ui.label(crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")));
                     ui.label(crate::tl!("Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust."));
                     ui.add_space(6.0);

@@ -5,7 +5,7 @@
 //! window class, AUMID or app id, so docks, window rules and the taskbar keep them apart.
 
 /// Matches the `.desktop` file and hicolor icon name, so Wayland docks pick up the icon.
-pub const APP_ID: &str = "ai.storyteller.cadcraft";
+pub const APP_ID: &str = if crate::native_workspaces::EXPERIMENTAL_BUILD { "alkalsan.akscad" } else { "ai.storyteller.cadcraft" };
 
 /// Immutable startup identity. The desktop selects it before any UI/runtime service is created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub fn app_id() -> &'static str {
 
 pub const fn name_for(identity: LaunchIdentity) -> &'static str {
     match identity {
-        LaunchIdentity::Stable => "CADCraft",
+        LaunchIdentity::Stable => if crate::native_workspaces::EXPERIMENTAL_BUILD { "AKSCad" } else { "CADCraft" },
         LaunchIdentity::NightlyV1 => "CADCraft Nightly",
     }
 }
@@ -71,7 +71,7 @@ mod tests {
     fn nightly_identity_is_distinct_and_never_enables_stable_services() {
         assert_eq!(id_for(LaunchIdentity::Stable), APP_ID);
         assert_ne!(id_for(LaunchIdentity::NightlyV1), APP_ID);
-        assert_eq!(name_for(LaunchIdentity::Stable), "CADCraft");
+        assert_eq!(name_for(LaunchIdentity::Stable), if crate::native_workspaces::EXPERIMENTAL_BUILD { "AKSCad" } else { "CADCraft" });
         assert_eq!(name_for(LaunchIdentity::NightlyV1), "CADCraft Nightly");
         assert!(stable_services_for(LaunchIdentity::Stable));
         assert!(!stable_services_for(LaunchIdentity::NightlyV1));

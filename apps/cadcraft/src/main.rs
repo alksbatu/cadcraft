@@ -80,7 +80,7 @@ impl App {
         };
         if let Err(error) = result {
             if self.workspace_error.as_ref() != Some(&error) {
-                eprintln!("CADCraft workspace: {error}");
+                eprintln!("AKSCad workspace: {error}");
                 self.cad.set_status(format!("Workspace could not be saved: {error}"));
                 self.workspace_error = Some(error);
             }
@@ -396,7 +396,10 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/cadcraft-ma
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/cadcraft-256.png");
 
 fn app_icon() -> Option<egui::IconData> {
-    eframe::icon_data::from_png_bytes(APP_ICON_PNG).map_err(|e| log::warn!("app icon: {e}")).ok()
+    let png: &[u8] = if cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD {
+        include_bytes!("../../../assets/app-icon/AKSCad.png")
+    } else { APP_ICON_PNG };
+    eframe::icon_data::from_png_bytes(png).map_err(|e| log::warn!("app icon: {e}")).ok()
 }
 
 /// The version this build reports: the prepared nightly identity, or the workspace version.
@@ -714,7 +717,7 @@ fn main() -> eframe::Result {
     // Each attempt at starting the graphics sets its backends, adapter and stencil buffer, and a
     // failed one is followed by the next (see renderer.rs).
     let result = renderer::run_native(
-        if cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD { "CADCraft Workspace Experiment" } else { os_window::name_for(os_window::identity()) },
+        if cadcraft_ui_egui::native_workspaces::EXPERIMENTAL_BUILD { "AKSCad" } else { os_window::name_for(os_window::identity()) },
         options,
         vars.stencil,
         Box::new(move |cc, started| {
