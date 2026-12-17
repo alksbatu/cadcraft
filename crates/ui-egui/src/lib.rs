@@ -1334,7 +1334,8 @@ impl CadApp {
         let t = theme::Tokens::get();
         self.follow_title_bar(ui.ctx());
         chrome::title_and_toolbar(self, ui);
-        if self.ui.in_window_menu {
+        if self.ui.in_window_menu && !(native_workspaces::EXPERIMENTAL_BUILD
+            && self.ui.native_workspaces.mode == native_workspaces::Mode::Ribbon) {
             menus::menu_bar(self, ui);
         }
         if native_workspaces::EXPERIMENTAL_BUILD {
@@ -1344,6 +1345,7 @@ impl CadApp {
         if self.ui.show_status_bar {
             chrome::status_bar(self, ui);
         }
+        if native_workspaces::EXPERIMENTAL_BUILD { native_workspaces::above_tabs(self, ui); }
         if self.ui.show_file_tabs {
             chrome::file_tabs(self, ui);
         }

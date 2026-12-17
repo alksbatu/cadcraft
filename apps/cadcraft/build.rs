@@ -53,7 +53,7 @@ fn main() {
     let mut res = winresource::WindowsResource::new();
     res.set_icon(if aks { "../../assets/app-icon/AKSCad.ico" } else { build_channel::windows_icon_path(nightly) })
         .set("ProductName", if aks { "AKSCad" } else if nightly { "CADCraft Nightly" } else { "CADCraft" })
-        .set("FileDescription", if aks { "AKSCad V7" } else if nightly { "CADCraft Nightly computer-aided design" } else { "CADCraft computer-aided design" })
+        .set("FileDescription", if aks { "AKSCad V8" } else if nightly { "CADCraft Nightly computer-aided design" } else { "CADCraft computer-aided design" })
         .set("CompanyName", if aks { "ALKALSAN" } else { "Learning Machines LLC" })
         .set("LegalCopyright", "Copyright (c) 2026 ArtCraft Team and the CADCraft contributors. MIT OR Apache-2.0.")
         .set("OriginalFilename", if aks { "AKSCad.exe" } else { "cadcraft.exe" })

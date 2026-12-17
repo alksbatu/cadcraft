@@ -162,6 +162,7 @@ pub struct Preferences {
     snaps: object_snaps::Dock,
     buttons: Vec<CommandButton>,
     original_toolsets: bool,
+    pub(crate) show_axes: bool,
     startup_grid: bool,
     startup_palettes: bool,
     #[serde(skip)]
@@ -175,16 +176,17 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            mode: Mode::Original,
+            mode: if EXPERIMENTAL_BUILD { Mode::Ribbon } else { Mode::Original },
             tab: Tab::Home,
             ribbon: Default::default(),
-            snaps: Default::default(),
+            snaps: object_snaps::Dock::Top,
             buttons: vec![
                 CommandButton::new("Measure", "DIST", Picture::Measure),
                 CommandButton::new("Match", "MATCHPROP", Picture::Modify),
                 CommandButton::new("Compare", "COMPARE", Picture::Layers),
             ],
             original_toolsets: true,
+            show_axes: false,
             startup_grid: false,
             startup_palettes: false,
             initialized: false,
@@ -346,8 +348,14 @@ fn apply_display_defaults(app: &mut CadApp) {
     prefs.initialized = true;
 }
 
+fn all_snaps() -> u32 {
+    cadcraft_engine::snap::mode::ALL.iter().fold(0, |mask, &(bit, _)| mask | bit)
+}
+
 fn initialize_display(app: &mut CadApp) {
     if !app.ui.native_workspaces.initialized {
+        app.session.settings.osmode = all_snaps();
+        if app.ui.native_workspaces.mode != Mode::Original { app.ui.show_toolsets = false; }
         apply_display_defaults(app);
     }
 }
@@ -355,7 +363,9 @@ fn initialize_display(app: &mut CadApp) {
 fn reset_layout(app: &mut CadApp) {
     let prefs = &mut app.ui.native_workspaces;
     prefs.ribbon = Default::default();
-    prefs.snaps = Default::default();
+    prefs.snaps = object_snaps::Dock::Top;
+    prefs.show_axes = false;
+    app.session.settings.osmode = all_snaps();
     prefs.startup_grid = false;
     prefs.startup_palettes = false;
     prefs.confirm_reset = false;
@@ -363,64 +373,125 @@ fn reset_layout(app: &mut CadApp) {
     apply_display_defaults(app);
 }
 
-fn defaults_menu(app: &mut CadApp, ui: &mut Ui) {
-    ui.strong("Show at startup");
-    ui.checkbox(&mut app.ui.native_workspaces.startup_grid, "Grid");
-    ui.checkbox(&mut app.ui.native_workspaces.startup_palettes, "Layers and Properties");
-    if ui.button("Apply now").clicked() {
-        apply_display_defaults(app);
-        ui.close();
-    }
-    ui.separator();
-    if ui.button("Restore default ribbon and display…").clicked() {
-        app.ui.native_workspaces.confirm_reset = true;
-    }
-    if app.ui.native_workspaces.confirm_reset {
-        ui.label("Replace custom tabs and panels?");
-        ui.small("Keeps My Tools. Turns off grid and palettes.");
-        ui.horizontal(|ui| {
-            if ui.button("Restore").clicked() {
-                reset_layout(app);
+fn theme_choices(ui: &mut Ui, theme: &mut crate::theme::ThemePref) {
+    use crate::theme::ThemePref;
+    ui.menu_button("Theme", |ui| {
+        for (choice, label) in [(ThemePref::Dark,"Charcoal"),(ThemePref::Light,"Emblem Grey")] {
+            if ui.selectable_label(*theme == choice, label).clicked() {
+                *theme = choice;
                 ui.close();
             }
-            if ui.button("Cancel").clicked() {
-                app.ui.native_workspaces.confirm_reset = false;
+        }
+    });
+}
+
+// Only copy the settings the workspace controls can edit. Apply requested
+// actions after rendering, when the ribbon and drawing borrows have ended.
+struct Controls {
+    mode: Mode,
+    theme: crate::theme::ThemePref,
+    snaps: object_snaps::Dock,
+    axes: bool,
+    grid: bool,
+    palettes: bool,
+    confirm: bool,
+    reset: bool,
+    apply: bool,
+    edit: bool,
+    tools: bool,
+    drafting: bool,
+    all: bool,
+}
+
+impl Controls {
+    fn read(app: &CadApp) -> Self {
+        let p = &app.ui.native_workspaces;
+        Self {
+            mode:p.mode, theme:app.ui.theme, snaps:p.snaps, axes:p.show_axes,
+            grid:p.startup_grid, palettes:p.startup_palettes, confirm:p.confirm_reset,
+            reset:false, apply:false, edit:false, tools:false, drafting:false, all:false,
+        }
+    }
+    fn commit(self, app: &mut CadApp) {
+        if self.reset { reset_layout(app); return; }
+        app.ui.theme = self.theme;
+        let p = &mut app.ui.native_workspaces;
+        p.snaps = self.snaps;
+        p.show_axes = self.axes;
+        p.startup_grid = self.grid;
+        p.startup_palettes = self.palettes;
+        p.confirm_reset = self.confirm;
+        if self.tools { p.editor_open = true; }
+        if self.edit { p.ribbon.editor_open = true; }
+        if self.apply { apply_display_defaults(app); }
+        if self.all { app.session.settings.osmode = all_snaps(); }
+        if self.drafting && can_start(app) { app.start("ui.dialog.dsettings"); }
+        switch(app, self.mode);
+    }
+    fn layout_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button(self.mode.label(), |ui| {
+            for mode in Mode::ALL {
+                if ui.selectable_label(self.mode == mode, mode.label()).clicked() {
+                    self.mode = mode;
+                    ui.close();
+                }
             }
-        });
+        }).response.on_hover_text("Switch workspace");
+    }
+    fn settings(&mut self, ui: &mut Ui) {
+        theme_choices(ui, &mut self.theme);
+        ui.checkbox(&mut self.axes, "Show X/Y axes");
+        ui.menu_button("Object Snap toolbar", |ui| object_snaps::menu(ui, &mut self.snaps));
+        if ui.button("Drafting Settings…").clicked() { self.drafting = true; ui.close(); }
+    }
+    fn defaults(&mut self, ui: &mut Ui) {
+        ui.strong("Show at startup");
+        ui.checkbox(&mut self.grid, "Grid");
+        ui.checkbox(&mut self.palettes, "Layers and Properties");
+        if ui.button("Apply now").clicked() { self.apply = true; ui.close(); }
+        ui.separator();
+        if !self.confirm {
+            if ui.button("Restore default ribbon and display…").clicked() { self.confirm = true; }
+        } else {
+            ui.label("Replace custom tabs and panels?");
+            ui.small("Keeps My Tools. Turns off grid, axes and palettes.");
+            ui.horizontal(|ui| {
+                if ui.button("Restore").clicked() { self.reset = true; ui.close(); }
+                if ui.button("Cancel").clicked() { self.confirm = false; }
+            });
+        }
+    }
+    fn fallback(&mut self, ui: &mut Ui) {
+        self.layout_menu(ui);
+        self.settings(ui);
+        if ui.button("My Tools…").clicked() { self.tools = true; ui.close(); }
+        ui.menu_button("Defaults", |ui| self.defaults(ui));
     }
 }
 
 pub fn bottom(app: &mut CadApp, ui: &mut Ui) {
     initialize_display(app);
-    let initial_mode = app.ui.native_workspaces.mode;
-    let mut mode = initial_mode;
+    if app.ui.native_workspaces.mode == Mode::Ribbon { return; }
+    let mut controls = Controls::read(app);
     egui::Panel::bottom("cc_workspace_bottom_left").exact_size(30.0).resizable(false)
         .frame(egui::Frame::NONE.fill(Tokens::get().chrome)).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.menu_button(format!("Workspace: {} ▾", mode.label()), |ui| {
-                    for candidate in Mode::ALL {
-                        if ui.selectable_label(mode == candidate, candidate.label()).clicked() {
-                            mode = candidate;
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    ui.menu_button("Object Snap toolbar", |ui| object_snaps::menu(ui, &mut app.ui.native_workspaces.snaps));
-                    if ui.button("My Tools...").clicked() {
-                        app.ui.native_workspaces.editor_open = true;
-                        ui.close();
-                    }
-                    if ui.button("Customize Ribbon...").clicked() {
-                        app.ui.native_workspaces.ribbon.editor_open = true;
-                        ui.close();
-                    }
+                ui.menu_button(format!("Workspace: {} ▾", controls.mode.label()), |ui| {
+                    controls.fallback(ui);
+                    if ui.button("Customize Ribbon…").clicked() { controls.edit = true; ui.close(); }
                 });
-                if ui.button("My Tools...").clicked() { app.ui.native_workspaces.editor_open = true; }
-                let defaults = ui.menu_button("Defaults ▾", |ui| defaults_menu(app, ui));
-                if defaults.inner.is_none() { app.ui.native_workspaces.confirm_reset = false; }
+                if ui.button("My Tools…").clicked() { controls.tools = true; }
+                let defaults = ui.menu_button("Defaults ▾", |ui| controls.defaults(ui));
+                if defaults.inner.is_none() { controls.confirm = false; }
             });
         });
-    if mode != initial_mode { switch(app,mode); }
+    controls.commit(app);
+}
+
+pub fn above_tabs(app: &mut CadApp, ui: &mut Ui) {
+    if app.ui.native_workspaces.snaps == object_snaps::Dock::Top {
+        object_snaps::docked(app,ui);
+    }
 }
 
 pub fn top(app: &mut CadApp, ui: &mut Ui) {
@@ -463,7 +534,9 @@ pub fn top(app: &mut CadApp, ui: &mut Ui) {
 }
 
 pub fn sides(app: &mut CadApp, ui: &mut Ui) {
-    object_snaps::docked(app,ui);
+    if app.ui.native_workspaces.snaps != object_snaps::Dock::Top {
+        object_snaps::docked(app,ui);
+    }
     if app.ui.native_workspaces.mode != Mode::Classic || app.ui.start_tab || app.session.docs.is_empty() {
         return;
     }
@@ -568,9 +641,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn original_is_default_and_preferences_round_trip() {
+    fn default_and_saved_workspace_modes_round_trip() {
         let mut prefs = Preferences::default();
-        assert_eq!(prefs.mode, Mode::Original);
+        assert_eq!(prefs.mode, if EXPERIMENTAL_BUILD { Mode::Ribbon } else { Mode::Original });
+        assert_eq!(Preferences::read(&serde_json::json!({"mode":"original"})).mode, Mode::Original);
         prefs.mode = Mode::Ribbon;
         prefs.tab = Tab::Annotate;
         prefs.buttons.push(CommandButton::new("Custom", "MYLISP", Picture::Block));
@@ -599,6 +673,50 @@ mod tests {
         reset_layout(&mut other);
         assert_eq!(buttons, other.ui.native_workspaces.buttons);
         assert!(!other.session.settings.gridmode && !other.ui.show_palettes);
+    }
+
+    #[test]
+    fn snap_and_axis_defaults_do_not_override_later_user_changes() {
+        let mut a = CadApp::new(cadcraft_engine::Session::new(),crate::Services::default());
+        initialize_display(&mut a);
+        assert_eq!(a.session.settings.osmode, 16383);
+        assert!(!a.ui.native_workspaces.show_axes);
+        a.session.settings.osmode = 1;
+        a.ui.native_workspaces.show_axes = true;
+        initialize_display(&mut a);
+        assert_eq!(a.session.settings.osmode,1);
+        let mut b = CadApp::new(cadcraft_engine::Session::new(),crate::Services::default());
+        b.load_prefs(&a.prefs_json());
+        assert!(b.ui.native_workspaces.show_axes);
+        reset_layout(&mut b);
+        assert!(!b.ui.native_workspaces.show_axes);
+    }
+
+    #[test]
+    fn render_ribbon_themes_and_workspace_controls() {
+        use crate::theme::ThemePref;
+        let mut a = CadApp::new(cadcraft_engine::Session::new(),crate::Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        switch(&mut a, Mode::Ribbon);
+        a.ui.native_workspaces.snaps = object_snaps::Dock::Top;
+        for theme in [ThemePref::Dark, ThemePref::Light] {
+            a.ui.theme = theme;
+            for tab in ["Home","View"] {
+                a.ui.native_workspaces.ribbon.migrate(tab);
+                let mut raw = egui::RawInput::default();
+                a.raw_input_hook(&ctx,&mut raw);
+                a.before_input(&ctx);
+                let out = ctx.run_ui(raw, |ui| {
+                    a.logic(ui.ctx());
+                    a.ui(ui);
+                });
+                assert!(!out.shapes.is_empty());
+                let base = Tokens::get().chrome;
+                assert_eq!(base.r(),base.g());
+                assert_eq!(base.r(),base.b());
+            }
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-name: AKSCad V7 - Windows portable test
+name: AKSCad V8 - Windows portable test
 
 on:
   push:
@@ -56,7 +56,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = 'dist/AKSCad-V7'
+          $out = 'dist/AKSCad-V8'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item target/release/cadcraft.exe "$out/AKSCad.exe"
           $info = (Get-Item "$out/AKSCad.exe").VersionInfo
@@ -66,14 +66,16 @@ jobs:
           Copy-Item LICENSE-MIT,LICENSE-APACHE,NOTICE,ATTRIBUTION.md,Cargo.lock -Destination $out
           if (Test-Path licenses) { Copy-Item licenses "$out/licenses" -Recurse }
           @"
-          AKSCad V7 - unsigned Windows x64 test build
+          AKSCad V8 - unsigned Windows x64 test build
           Unofficial modified version, based on CADCraft by its original contributors.
           Source: https://github.com/alksbatu/cadcraft/tree/$env:CADCRAFT_BUILD_SHA
           Upstream: https://github.com/storytold/cadcraft
           Extract the entire ZIP to a separate writable folder and run AKSCad.exe.
-          Choose Original, Classic or Ribbon using the Workspace switcher.
-          Object Snap appears on the right. Drag the dotted grip to move it.
-          From Workspace > Object Snap toolbar you can hide or restore it.
+          In Ribbon mode, open View > Workspace to switch layouts or change theme.
+          Drag a ribbon panel's right edge to resize. Double-click to reset its width.
+          All running object snap modes start enabled. To change them, use Drafting Settings.
+          Object Snap starts above the drawing tabs. Drag the dotted grip to move it.
+          From View > Workspace > Snap toolbar you can hide or restore it.
           Start LINE, pick the first point, click Tangent, then pick an arc or circle.
           An override applies to one point only. F3 controls running snaps separately.
           Use My Tools to add buttons for native commands or already loaded LISP commands.
@@ -89,8 +91,8 @@ jobs:
       - name: Upload downloadable Windows ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: AKSCad-V7-Windows-x64
-          path: dist/AKSCad-V7/
+          name: AKSCad-V8-Windows-x64
+          path: dist/AKSCad-V8/
           if-no-files-found: error
           compression-level: 6
           retention-days: 14

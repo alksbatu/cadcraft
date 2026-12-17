@@ -63,6 +63,9 @@ pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
         }
         p.extend(lines);
     }
+    if crate::native_workspaces::EXPERIMENTAL_BUILD && !app.ui.native_workspaces.show_axes {
+        return;
+    }
     // The current UCS's X and Y axes through its origin.
     let u = app.session.input_ucs();
     let o = u.origin.xy();
