@@ -278,14 +278,49 @@ const LAYERS: &[Tool] = &[
     (Icon::Unlock, "layulk", "Unlock"),
 ];
 const MANAGE: &[Tool] = &[
-    (Icon::Gear, "audit", "Audit"),
-    (Icon::Gear, "purge", "Purge"),
-    (Icon::Gear, "overkill", "Overkill"),
-    (Icon::Gear, "appload", "Load LISP"),
+    (Icon::AuditDrawing, "audit", "Audit"),
+    (Icon::PurgeUnused, "purge", "Purge"),
+    (Icon::RemoveDuplicates, "overkill", "Overkill"),
+    (Icon::LoadLisp, "appload", "Load LISP"),
 ];
 
 fn known(command: &str) -> bool {
     cadcraft_engine::find_command(command).is_some() || crate::menus::is_ui_command(command)
+}
+
+fn command_tip(label: &str, command: &str) -> String {
+    let action = match command {
+        "audit" => "Check the drawing for errors.",
+        "purge" => "Review unused definitions for removal.",
+        "overkill" => "Remove duplicate or overlapping geometry.",
+        "appload" => "Load an AutoLISP file.",
+        "group" => "Select objects together as one group.",
+        "ungroup" => "Separate grouped objects without deleting them.",
+        "copy" => "Duplicate objects in this drawing.",
+        "copyclip" => "Copy selected objects to the clipboard.",
+        "copybase" => "Choose the point to use when pasting.",
+        "pasteclip" => "Place objects from the clipboard.",
+        "cutclip" => "Move the selection to the clipboard.",
+        "block" => "Define a new block from selected objects.",
+        "insert" => "Place a block reference.",
+        "matchprop" => "Copy properties from one object to others.",
+        "layiso" => "Isolate the layers of selected objects.",
+        "laymcur" => "Use the selected object's layer for new objects.",
+        "laymch" => "Move objects to a matching layer.",
+        "layoff" => "Hide a layer.",
+        "layfrz" => "Freeze a layer to exclude it from regeneration.",
+        "laylck" => "Prevent edits to a layer.",
+        "layulk" => "Allow edits to a locked layer.",
+        "trim" => "Cut an object back to a boundary.",
+        "extend" => "Lengthen an object to a boundary.",
+        "offset" => "Create a parallel or concentric copy.",
+        "fillet" => "Round the corner between two objects.",
+        "chamfer" => "Bevel the corner between two objects.",
+        _ => "",
+    };
+    let mut result = format!("{label} ({command})");
+    if !action.is_empty() { result.push('\n'); result.push_str(action); }
+    result
 }
 
 fn labelled_icon(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> bool {
@@ -301,7 +336,7 @@ fn labelled_icon(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> bool {
 fn tool(ui: &mut Ui, item: &Tool, labelled: bool, ready: bool) -> bool {
     let (icon, command, label) = *item;
     let available = command == "appload" || known(command);
-    let tip = format!("{label} ({command})");
+    let tip = command_tip(label,command);
     ui.add_enabled_ui(ready && available, |ui| {
         let mut clicked = false;
         if labelled {
@@ -324,7 +359,7 @@ fn tools(ui: &mut Ui, items: &[Tool], labelled: bool, ready: bool, clicked: &mut
 fn custom(ui: &mut Ui, buttons: &[CommandButton], labelled: bool, ready: bool, clicked: &mut Option<String>) {
     for (index, item) in buttons.iter().enumerate() {
         ui.push_id(index, |ui| {
-            let tip = format!("{} ({})", item.label, item.command);
+            let tip = command_tip(&item.label, &item.command);
             let hit = ui.add_enabled_ui(ready && item.valid(), |ui| {
                 if labelled {
                     labelled_icon(ui, item.picture.icon(), &item.label, &tip)
@@ -702,7 +737,7 @@ mod tests {
         a.ui.native_workspaces.snaps = object_snaps::Dock::Top;
         for theme in [ThemePref::Dark, ThemePref::Light] {
             a.ui.theme = theme;
-            for tab in ["Home","View"] {
+            for tab in ["Home","View","Manage","Annotate","Parametric"] {
                 a.ui.native_workspaces.ribbon.migrate(tab);
                 let mut raw = egui::RawInput::default();
                 a.raw_input_hook(&ctx,&mut raw);

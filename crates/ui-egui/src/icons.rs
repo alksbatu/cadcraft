@@ -157,6 +157,8 @@ pub enum Icon {
     ZoomFit,
     TextStyle,
     DimStyle,
+    ClipboardPaste, Scissors, CopySheets, CopyBase, GroupObjects, UngroupObjects,
+    AuditDrawing, PurgeUnused, RemoveDuplicates, LoadLisp, EditPolyline, AlignObjects,
 }
 
 struct Pen<'a> {
@@ -244,8 +246,9 @@ impl Pen<'_> {
 pub fn paint(p: &Painter, rect: Rect, icon: Icon, dim: bool) {
     let t = Tokens::get();
     let alpha = |c: Color32| if dim { c.gamma_multiply(0.4) } else { c };
-    let pen = Pen { p, r: rect, w: (rect.width() / 16.0).clamp(1.0, 1.6), base: alpha(t.icon), acc: alpha(t.icon_accent), pt: alpha(t.icon_point) };
+    let pen = Pen { p, r: rect, w: (rect.width() / 14.5).clamp(1.15, 1.85), base: alpha(t.icon), acc: alpha(t.icon_accent), pt: alpha(t.icon_point) };
     let (b, a) = (pen.base, pen.acc);
+    if paint_workspace(&pen, icon) { return; }
     paint_file_view(&pen, icon, b, a, dim);
     paint_document_tools(&pen, icon, b, a, dim);
     paint_draw_tools(&pen, icon, b, a, dim);
@@ -256,6 +259,90 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, dim: bool) {
     paint_display_toggles(&pen, icon, b, a, dim);
     paint_navigation_controls(&pen, icon, b, a, dim);
     paint_constraints(&pen, icon, b, a, dim);
+}
+
+// Command-specific silhouettes on the common 24-unit grid. No symbol fonts.
+fn paint_workspace(p: &Pen<'_>, icon: Icon) -> bool {
+    let (b,a) = (p.base,p.acc);
+    match icon {
+        Icon::ClipboardPaste => {
+            p.poly(&[(7.,5.),(4.,5.),(4.,22.),(20.,22.),(20.,5.),(17.,5.)],false,b);
+            p.rect(8.,2.,8.,5.,b);
+            p.la(8.,12.,16.,12.);
+            p.la(8.,16.,14.,16.);
+        }
+        Icon::Scissors => {
+            p.c(5.5,17.5,3.3,b);
+            p.c(18.5,17.5,3.3,b);
+            p.l(8.,15.,20.,3.);
+            p.l(16.,15.,4.,3.);
+            p.fill_c(12.,11.,1.7,p.pt);
+        }
+        Icon::CopySheets | Icon::CopyBase => {
+            p.poly(&[(6.,16.),(3.,16.),(3.,2.),(15.,2.),(15.,5.)],false,a);
+            if icon == Icon::CopySheets {
+                p.rect(8.,7.,13.,15.,b);
+                p.la(11.,12.,18.,12.);
+                p.la(11.,16.,16.,16.);
+            } else {
+                p.poly(&[(8.,21.),(8.,7.),(20.,7.),(20.,11.)],false,b);
+                p.c(17.,17.,3.3,b);
+                p.l(11.,17.,23.,17.);
+                p.l(17.,11.,17.,23.);
+            }
+        }
+        Icon::GroupObjects => {
+            p.rect(2.,2.,20.,20.,b);
+            p.fill_rect(5.,5.,6.,6.,a);
+            p.c(15.,15.,4.,b);
+        }
+        Icon::UngroupObjects => {
+            p.rect(3.,3.,7.,7.,b);
+            p.c(17.5,17.5,4.,b);
+            p.la(14.,10.,21.,3.);
+            p.big_arrow(21.,3.,1.,-1.,5.,3.,a);
+            p.la(10.,14.,3.,21.);
+            p.big_arrow(3.,21.,-1.,1.,5.,3.,a);
+        }
+        Icon::AuditDrawing => {
+            p.c(10.,10.,8.,b);
+            p.poly(&[(6.,10.),(9.,13.),(14.,7.)],false,b);
+            p.l(16.,16.,22.,22.);
+            p.l(16.,17.,21.,22.);
+        }
+        Icon::PurgeUnused => {
+            p.l(3.,6.,21.,6.);
+            p.poly(&[(9.,5.),(9.,2.),(15.,2.),(15.,5.)],false,b);
+            p.poly(&[(5.,8.),(6.,21.),(18.,21.),(19.,8.)],false,b);
+            p.la(10.,10.,10.,18.);
+            p.la(14.,10.,14.,18.);
+        }
+        Icon::RemoveDuplicates => {
+            p.la(2.,4.,22.,4.);
+            p.la(2.,8.,22.,8.);
+            p.l(12.,10.,12.,17.);
+            p.big_arrow(12.,18.,0.,1.,5.,4.,b);
+            p.l(2.,21.,22.,21.);
+        }
+        Icon::LoadLisp => {
+            p.poly(&[(7.,4.),(2.,10.),(7.,16.)],false,b);
+            p.poly(&[(17.,4.),(22.,10.),(17.,16.)],false,b);
+            p.la(14.,3.,10.,17.);
+            p.l(5.,21.,19.,21.);
+        }
+        Icon::EditPolyline => {
+            p.poly(&[(3.,18.),(9.,5.),(20.,10.)],false,a);
+            for (x,y) in [(3.,18.),(9.,5.),(20.,10.)] { p.fill_rect(x-2.,y-2.,4.,4.,b); }
+        }
+        Icon::AlignObjects => {
+            p.l(3.,21.,21.,21.);
+            p.poly(&[(3.,7.),(14.,2.),(17.,7.),(6.,12.)],true,b);
+            p.la(18.,10.,18.,18.);
+            p.big_arrow(18.,18.,0.,1.,4.,3.,a);
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn paint_file_view(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool) {
@@ -755,8 +842,9 @@ fn paint_dimensions(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
             pen.l(15.0, 6.0, 22.0, 6.0);
             pen.l(15.0, 10.0, 21.0, 10.0);
             match icon {
-                AddLeader => pen.text(19.0, 18.0, "+", 9.0, pen.pt),
-                RemoveLeader => pen.text(19.0, 18.0, "−", 9.0, pen.pt),
+                AddLeader => { pen.l(15.,18.,23.,18.); pen.l(19.,14.,19.,22.); }
+                RemoveLeader => pen.l(15.,18.,23.,18.),
+                AlignLeaders => { pen.l(13.,14.,13.,22.); pen.la(13.,16.,22.,16.); pen.la(13.,20.,19.,20.); }
                 _ => {}
             }
         }
@@ -764,7 +852,10 @@ fn paint_dimensions(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
             pen.poly(&[(9.0, 4.0), (17.0, 8.0), (9.0, 12.0), (1.0, 8.0)], true, b);
             pen.poly(&[(1.0, 8.0), (1.0, 15.0), (9.0, 19.0), (17.0, 15.0), (17.0, 8.0)], false, b);
             match icon {
-                BlockCreate => pen.text(19.0, 5.0, "✳", 9.0, pen.pt),
+                BlockCreate => {
+                    pen.l(16.,4.,23.,4.);
+                    pen.l(19.5,0.8,19.5,7.5);
+                }
                 Insert => {
                     pen.la(14.0, 20.0, 22.0, 20.0);
                     pen.arrow_tip(13.0, 20.0, -1.0, 0.0, a);
@@ -781,20 +872,29 @@ fn paint_block_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: bo
     use Icon::*;
     match icon {
         LayerOff | LayerIso | LayerFreeze | LayerLock | LayerMatch | MakeCurrent | LayerPrev => {
-            pen.poly(&[(2.0, 9.0), (10.0, 5.0), (18.0, 9.0), (10.0, 13.0)], true, b);
-            pen.poly(&[(2.0, 13.0), (10.0, 17.0), (18.0, 13.0)], false, b);
-            let (x, y) = (18.0, 17.0);
+            pen.poly(&[(1.5,7.),(9.,3.),(16.5,7.),(9.,11.)],true,b);
+            pen.poly(&[(1.5,11.5),(9.,15.5),(11.,14.5)],false,a);
+            let (x,y) = (17.,16.);
             match icon {
-                LayerOff => pen.fill_c(x, y, 3.5, Color32::from_rgb(0x8a, 0x8a, 0x5a)),
-                LayerIso => pen.fill_c(x, y, 3.5, a),
-                LayerFreeze => pen.text(x, y, "❄", 9.0, Color32::from_rgb(0x9f, 0xd4, 0xff)),
-                LayerLock => pen.rect(x - 3.0, y - 1.0, 6.0, 5.0, Color32::from_rgb(0xe6, 0xb4, 0x3c)),
-                LayerMatch => pen.la(x - 4.0, y, x + 4.0, y),
-                // Drawn rather than a "✓" glyph: no bundled font has U+2713, and a missing
-                // glyph panics under epaint's strict policy when no system font supplies one.
-                MakeCurrent => pen.poly(&[(x - 3.0, y), (x - 1.0, y + 2.0), (x + 3.0, y - 2.5)], false, Color32::from_rgb(0x6f, 0xe0, 0x6f)),
+                LayerOff => {
+                    pen.c(x,y,4.5,b);
+                    pen.l(12.,21.,22.,11.);
+                }
+                LayerIso => {
+                    pen.poly(&[(11.,16.),(14.,13.),(17.,12.),(20.,13.),(23.,16.),(20.,19.),(17.,20.),(14.,19.)],true,b);
+                    pen.fill_c(x,y,1.9,b);
+                }
+                LayerFreeze => {
+                    for (dx,dy) in [(0.,5.8),(5.,3.),(-5.,3.)] {
+                        pen.l(x-dx,y-dy,x+dx,y+dy);
+                    }
+                }
+                LayerLock => { pen.rect(13.,15.,8.,7.,b); pen.arc(17.,15.,3.,0.,180.,b); }
+                LayerMatch => { pen.l(12.,14.,22.,14.); pen.l(12.,19.,22.,19.); }
+                MakeCurrent => pen.poly(&[(11.,16.),(15.,20.),(22.,11.)],false,b),
                 _ => {
-                    pen.arc(x, y, 3.5, 90.0, 360.0, a);
+                    pen.arc(x,y,5.,145.,410.,b);
+                    pen.big_arrow(12.,14.,-1.,1.,4.,3.,b);
                 }
             }
         }

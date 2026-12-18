@@ -68,6 +68,10 @@ impl RibbonTool {
     fn icon(&self) -> Icon {
         if self.auto_icon {
             let command = self.button.command.trim();
+            for &(id, icon) in &[("pedit",Icon::EditPolyline),("align",Icon::AlignObjects),
+                ("layerp",Icon::LayerPrev),("ui.dialog.layers", Icon::LayerProps)] {
+                if command.eq_ignore_ascii_case(id) { return icon; }
+            }
             for (_, big, small) in crate::palettes::DRAFTING.iter().chain(crate::palettes::MODELING) {
                 if let Some(t) = big.iter().chain(small.iter()).find(|t| t.1.eq_ignore_ascii_case(command)) {
                     return t.0;
@@ -413,14 +417,14 @@ const UTILITIES: &[Tool] = &[
     (Icon::Search, "find", "Find"),
 ];
 const CLIPBOARD: &[Tool] = &[
-    (Icon::Insert, "pasteclip", "Paste"),
-    (Icon::Trim, "cutclip", "Cut"),
-    (Icon::Copy, "copyclip", "Copy to Clipboard"),
-    (Icon::Copy, "copybase", "Copy with Base Point"),
+    (Icon::ClipboardPaste, "pasteclip", "Paste"),
+    (Icon::Scissors, "cutclip", "Cut"),
+    (Icon::CopySheets, "copyclip", "Copy to Clipboard"),
+    (Icon::CopyBase, "copybase", "Copy with Base Point"),
 ];
 const GROUPS: &[Tool] = &[
-    (Icon::SelectObjects, "group", "Group"),
-    (Icon::Explode, "ungroup", "Ungroup"),
+    (Icon::GroupObjects, "group", "Group"),
+    (Icon::UngroupObjects, "ungroup", "Ungroup"),
 ];
 
 impl RibbonPrefs {
@@ -557,9 +561,9 @@ fn related(family: Family) -> Vec<Tool> {
         add((Icon::LayerPrev, "layerp", "Previous Layer"));
     }
     if family == Family::Modify {
-        add((Icon::Gear, "overkill", "Overkill"));
-        add((Icon::Gear, "pedit", "Edit Polyline"));
-        add((Icon::Gear, "align", "Align"));
+        add((Icon::RemoveDuplicates, "overkill", "Overkill"));
+        add((Icon::EditPolyline, "pedit", "Edit Polyline"));
+        add((Icon::AlignObjects, "align", "Align"));
     }
     for c in cadcraft_engine::command_specs() {
         if family.matches_menu(c.menu) { add((Icon::Gear, c.id, c.label)); }
@@ -693,7 +697,7 @@ fn fitted_text(painter: &egui::Painter, rect: Rect, label: &str, color: egui::Co
 
 fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, ready: bool, clicked: &mut Option<String>) {
     let item = &tool.button;
-    let tip = format!("{} ({})",item.label,item.command);
+    let tip = super::command_tip(&item.label,&item.command);
     let enabled = ready && item.valid();
     let mut cell = ui.new_child(egui::UiBuilder::new().id_salt(("ribbon_cell",index)).max_rect(rect));
     cell.set_clip_rect(ui.clip_rect().intersect(rect));
@@ -704,9 +708,9 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
             ui.painter().rect_filled(rect,3.0,t.control_hover);
         }
         let icon_rect = if tool.large {
-            Rect::from_center_size(pos2(rect.center().x,rect.top()+23.0),vec2(36.0,36.0))
+            Rect::from_center_size(pos2(rect.center().x,rect.top()+22.0),vec2(38.0,38.0))
         } else {
-            Rect::from_center_size(rect.center(),vec2(20.0,20.0))
+            Rect::from_center_size(rect.center(),vec2(22.0,22.0))
         };
         icons::paint(ui.painter(),icon_rect,tool.icon(),!enabled);
         if tool.large {
@@ -1479,6 +1483,20 @@ mod tests {
         assert_eq!(saved.tabs[0].panels[1].place, Place::Ribbon);
         relocate(&mut saved, id, DropTarget::Ribbon(Some((next,false))));
         assert_eq!(saved.tabs[0].panels[0].id, id);
+    }
+
+    #[test]
+    fn automatic_icons_distinguish_commands_and_keep_user_overrides() {
+        let mut unique = std::collections::HashSet::new();
+        for tool in CLIPBOARD.iter().chain(GROUPS).chain(MANAGE) {
+            let mut button = RibbonTool::from_tool(tool,false);
+            assert_eq!(button.icon(),tool.0, "{}",tool.1);
+            assert_ne!(button.icon(), Icon::Gear);
+            assert!(unique.insert(button.icon()), "{}",tool.1);
+            button.auto_icon = false;
+            button.button.picture = Picture::Line;
+            assert_eq!(button.icon(), Icon::Line);
+        }
     }
 
     #[test]

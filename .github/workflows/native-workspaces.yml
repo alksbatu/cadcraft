@@ -1,4 +1,4 @@
-name: AKSCad V8 - Windows portable test
+name: AKSCad V9 - Windows portable test
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
   windows-x64:
     if: github.ref == 'refs/heads/experiment/native-workspaces-v1'
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 140
     env:
       CADCRAFT_WORKSPACE_EXPERIMENT: "1"
       CADCRAFT_BUILD_SHA: ${{ github.sha }}
@@ -56,24 +56,30 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = 'dist/AKSCad-V8'
+          $out = 'dist/AKSCad-V9'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item target/release/cadcraft.exe "$out/AKSCad.exe"
           $info = (Get-Item "$out/AKSCad.exe").VersionInfo
           if ($info.ProductName -ne "AKSCad") { throw "Unexpected product name" }
           Write-Host "Product name verified: $($info.ProductName)"
+          $version = (cargo +1.95.0 metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages | Where-Object { $_.name -eq 'cadcraft' } | Select-Object -ExpandProperty version
+          if ($version -ne '0.22.1') { throw "Unexpected upstream version $version" }
+          Write-Host "Verified CADCraft version $version"
+          Write-Host "Windows file version $($info.FileVersion)"
           New-Item -ItemType File -Path "$out/portable.txt" -Force | Out-Null
           Copy-Item LICENSE-MIT,LICENSE-APACHE,NOTICE,ATTRIBUTION.md,Cargo.lock -Destination $out
           if (Test-Path licenses) { Copy-Item licenses "$out/licenses" -Recurse }
           @"
-          AKSCad V8 - unsigned Windows x64 test build
-          Unofficial modified version, based on CADCraft by its original contributors.
+          AKSCad V9 - unsigned Windows x64 test build
+          Based on CADCraft v0.22.1 by its original contributors.
+          The AKSCad customizations are maintained separately from upstream.
           Source: https://github.com/alksbatu/cadcraft/tree/$env:CADCRAFT_BUILD_SHA
           Upstream: https://github.com/storytold/cadcraft
           Extract the entire ZIP to a separate writable folder and run AKSCad.exe.
           In Ribbon mode, open View > Workspace to switch layouts or change theme.
           Drag a ribbon panel's right edge to resize. Double-click to reset its width.
           All running object snap modes start enabled. To change them, use Drafting Settings.
+          Hover over a tool to see its name and command. The horizontal snap toolbar shows shortcut labels.
           Object Snap starts above the drawing tabs. Drag the dotted grip to move it.
           From View > Workspace > Snap toolbar you can hide or restore it.
           Start LINE, pick the first point, click Tangent, then pick an arc or circle.
@@ -91,8 +97,8 @@ jobs:
       - name: Upload downloadable Windows ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: AKSCad-V8-Windows-x64
-          path: dist/AKSCad-V8/
+          name: AKSCad-V9-Windows-x64
+          path: dist/AKSCad-V9/
           if-no-files-found: error
           compression-level: 6
           retention-days: 14

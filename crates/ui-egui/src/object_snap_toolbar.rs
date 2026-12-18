@@ -133,15 +133,35 @@ fn row(ui: &mut Ui, app: &mut CadApp, vertical: bool) {
     let enabled = ready(app);
     let current = app.session.snap_override();
     for &(m, id) in BUTTONS {
-        let (r, response) = ui.allocate_exact_size(vec2(28.,28.),Sense::click());
+        let size = if vertical { vec2(30.,30.) } else { vec2(37.,39.) };
+        let (r, response) = ui.allocate_exact_size(size,Sense::click());
         let active = current == Some(m);
         if active || (response.hovered() && enabled) {
             ui.painter().rect_filled(r,3.,if active { t.select_bg } else { t.control_hover });
         }
-        symbol(ui,r,m,enabled,active);
+        let marker = if vertical { r } else {
+            Rect::from_center_size(pos2(r.center().x,r.top()+12.),vec2(24.,24.))
+        };
+        symbol(ui,marker,m,enabled,active);
         let name = pointmod::snap_name(m);
-        let key = id.trim_start_matches('_').to_ascii_uppercase();
-        let hint = if enabled { "Next point only" } else { "Available when a command asks for a point" };
+        let key = if m == mode::END { "END".to_owned() } else { id.trim_start_matches('_').to_ascii_uppercase() };
+        if !vertical {
+            ui.painter().text(pos2(r.center().x,r.bottom()-8.),egui::Align2::CENTER_CENTER,
+                &key,egui::FontId::proportional(10.5),if enabled {t.text} else {t.text_dim});
+        }
+        if active {
+            ui.painter().rect_stroke(r,3.,Stroke::new(1.5,t.snap),StrokeKind::Inside);
+        }
+        crate::icons::describe_control(ui,&response,name,Some(active),false);
+        let hint = match (enabled,m) {
+            (false,_) => "Available when a command asks for a point",
+            (_,mode::TAN) => "Pick the side of a circle or arc for the next tangent point.",
+            (_,mode::PER) => "Snap the next segment at a right angle to the chosen object.",
+            (_,mode::NEA) => "Use the closest point on the object for the next pick.",
+            (_,mode::APP) => "Pick where two objects appear to cross in this view.",
+            (_,0) => "Ignore running snaps for the next pick only.",
+            _ => "Next point only",
+        };
         if response.on_hover_text(format!("{name} ({key})\n{hint}")).clicked() && enabled {
             choose(app,id);
         }
@@ -158,7 +178,7 @@ pub(super) fn docked(app: &mut CadApp, ui: &mut Ui) {
         Dock::Bottom => egui::Panel::bottom(id),
         _ => return,
     };
-    panel.exact_size(36.).resizable(false).frame(egui::Frame::NONE.fill(Tokens::get().chrome))
+    panel.exact_size(if matches!(dock, Dock::Left | Dock::Right) { 36. } else { 44. }).resizable(false).frame(egui::Frame::NONE.fill(Tokens::get().chrome))
         .show(ui,|ui| {
             if matches!(dock,Dock::Left|Dock::Right) {
                 egui::ScrollArea::vertical().show(ui,|ui| ui.vertical_centered(|ui| row(ui,app,true)));
@@ -177,7 +197,7 @@ pub(super) fn floating(app: &mut CadApp, ctx: &egui::Context) {
         ctx.data_mut(|d| d.remove::<egui::Pos2>(key));
         w = w.current_pos(pos);
     }
-    w.open(&mut open).default_width(492.).resizable(true).show(ctx,|ui| {
+    w.open(&mut open).default_width(630.).resizable(true).show(ctx,|ui| {
         egui::ScrollArea::horizontal().show(ui,|ui| ui.horizontal(|ui| row(ui,app,false)));
     });
     if !open { app.ui.native_workspaces.snaps = Dock::Hidden; }
