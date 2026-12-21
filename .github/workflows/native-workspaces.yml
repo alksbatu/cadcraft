@@ -69,9 +69,15 @@ jobs:
         run: |
           cargo +1.95.0 test --locked --release -p cadcraft-engine --lib tangent
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.95.0 test --locked --release -p cadcraft-engine --lib doc_path::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.95.0 test --locked --release -p cadcraft-engine --lib cmd::blocks::xref::load::tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib native_workspaces::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib xrefs::unc_xref
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib managers::windows_print::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib managers::plot_dialog_tests::
@@ -108,6 +114,8 @@ jobs:
           Source: https://github.com/alksbatu/cadcraft/tree/$env:CADCRAFT_BUILD_SHA
           Upstream: https://github.com/storytold/cadcraft
           Extract the entire ZIP to a separate writable folder and run AKSCad.exe.
+          Network DWG/DXF references ask once per server and share. Only trust known locations.
+          To review or forget a share, open XREF > Network Xref shares.
           Keep AKSCadPrint.exe next to AKSCad.exe. The helper uses the Windows .NET Framework.
           Ctrl+P > Printer/plotter > Windows printers lists installed local and connected printers.
           Choose paper, orientation, area and scale here. Preview first, then use Print... for driver properties and copies.
