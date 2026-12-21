@@ -21,6 +21,8 @@ mod battman;
 mod dimstyle;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
+#[cfg(windows)]
+mod windows_print;
 
 /// Open the dialog for a typed or menu-invoked command. `None` if `id` has no dialog here or the
 /// call carries parameters.
@@ -662,11 +664,18 @@ struct PageRows {
 struct PageChoices {
     devices: std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>,
     styles: Vec<String>,
+    #[cfg(windows)]
+    printers: Option<windows_print::Printers>,
 }
 
 impl PageChoices {
     fn new(ctx: &egui::Context, d: &cadcraft_doc::Drawing) -> Self {
-        PageChoices { devices: device_choices(ctx), styles: cadcraft_doc::plot_style_table_names(d) }
+        PageChoices {
+            devices: device_choices(ctx),
+            styles: cadcraft_doc::plot_style_table_names(d),
+            #[cfg(windows)]
+            printers: None,
+        }
     }
 }
 
@@ -729,43 +738,60 @@ fn page_rows(
     placement: Option<(&mut bool, &mut [f64; 2], bool)>,
 ) -> Option<(&'static str, Value)> {
     let mut change = None;
+    #[cfg(windows)]
+    let printer = choices.printers.as_ref().and_then(|p| p.name());
+    #[cfg(not(windows))]
+    let printer: Option<&str> = None;
+    let selected = printer.unwrap_or_else(|| device_label(page));
     ui.label("Printer/plotter");
-    egui::ComboBox::from_id_salt(salt.with("device")).selected_text(device_label(page)).width(190.0).show_ui(ui, |ui| {
-        if ui.selectable_label(device_label(page) == "None", "None").on_hover_text("PDF on the paper chosen below").clicked()
-            && device_label(page) != "None"
+    egui::ComboBox::from_id_salt(salt.with("device")).selected_text(selected).width(190.0).truncate().show_ui(ui, |ui| {
+        let none = printer.is_none() && device_label(page) == "None";
+        if ui.selectable_label(none, "None").on_hover_text("PDF on the paper chosen below").clicked()
+            && !none
         {
             change = Some(("device", json!("None")));
         }
         for dev in choices.devices.iter() {
-            let on = dev.name.eq_ignore_ascii_case(&page.device);
+            let on = printer.is_none() && dev.name.eq_ignore_ascii_case(&page.device);
             if ui.selectable_label(on, &dev.name).on_hover_text(format!("{} ({})", dev.description, dev.output.as_str().to_uppercase())).clicked()
                 && !on
             {
                 change = Some(("device", json!(dev.name)));
             }
         }
-    });
+        #[cfg(windows)]
+        if let Some(printers) = &choices.printers && let Some(pick) = printers.menu(ui) {
+            change = Some(pick);
+        }
+    }).response.on_hover_text(selected);
     ui.end_row();
-    // The device's papers, else the standard sizes.
-    let device = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&page.device));
-    ui.label("Paper size");
-    egui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| match device {
-        Some(dev) => {
-            for p in &dev.papers {
-                if ui.selectable_label(p.name == page.paper, &p.name).clicked() && p.name != page.paper {
-                    change = Some(("paper", json!(p.name)));
+    if printer.is_some() {
+        #[cfg(windows)]
+        if let Some(printers) = &choices.printers && let Some(pick) = printers.paper_row(ui, salt) {
+            change = Some(pick);
+        }
+    } else {
+        // The device's papers, else the standard sizes.
+        let device = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&page.device));
+        ui.label("Paper size");
+        egui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| match device {
+            Some(dev) => {
+                for p in &dev.papers {
+                    if ui.selectable_label(p.name == page.paper, &p.name).clicked() && p.name != page.paper {
+                        change = Some(("paper", json!(p.name)));
+                    }
                 }
             }
-        }
-        None => {
-            for p in cadcraft_render::PAPER_SIZES {
-                if ui.selectable_label(p.name == page.paper, p.name).clicked() && p.name != page.paper {
-                    change = Some(("paper", json!(p.name)));
+            None => {
+                for p in cadcraft_render::PAPER_SIZES {
+                    if ui.selectable_label(p.name == page.paper, p.name).clicked() && p.name != page.paper {
+                        change = Some(("paper", json!(p.name)));
+                    }
                 }
             }
-        }
-    });
-    ui.end_row();
+        });
+        ui.end_row();
+    }
     ui.label("Orientation");
     ui.horizontal(|ui| {
         if ui.radio(!page.landscape, "Portrait").clicked() && page.landscape {
@@ -948,6 +974,8 @@ pub(crate) const PLOT_NOW: &str = "plot_now";
 /// Every frame: once PLOTWINDOW (started by the Plot dialog's "Window <") ends, bring the dialog
 /// back with its settings, plotting the picked window (unchanged if the pick was cancelled).
 pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
+    #[cfg(windows)]
+    windows_print::finish(app, ctx);
     if temp::<bool>(ctx, PICKING_WINDOW) != Some(true) || app.session.running.is_some() {
         return;
     }
@@ -972,6 +1000,8 @@ const MODEL_AREAS: &[&str] = &["extents", "display", "limits", "window"];
 #[derive(Clone)]
 struct PlotState {
     generation: u32,
+    #[cfg(windows)]
+    printers: windows_print::Printers,
     /// "Model" or a layout name.
     target: String,
     page: cadcraft_doc::PageSetup,
@@ -1086,6 +1116,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         }
         PlotState {
             generation,
+            #[cfg(windows)]
+            printers: Default::default(),
             page: plot_page(d, &target),
             target,
             window: [ext.min.x, ext.min.y, ext.max.x, ext.max.y],
@@ -1095,6 +1127,15 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     });
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
+    #[cfg(windows)]
+    let choices = {
+        st.printers.update(ctx, &mut st.page);
+        PageChoices { printers: Some(st.printers.clone()), ..choices }
+    };
+    #[cfg(windows)]
+    let busy = windows_print::busy(ctx);
+    #[cfg(not(windows))]
+    let busy = false;
     let offset_supported =
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
     // Print... in a preview opened from here plots with these settings.
@@ -1104,11 +1145,18 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let mut menu = None;
     let center = ctx.content_rect().center();
     egui::Window::new("Plot").open(open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(center).show(ctx, |ui| {
+        if busy {
+            ui.label("Waiting for Windows printing…");
+            ui.small("Confirm or cancel in the Windows print dialog.");
+            return;
+        }
         egui::Grid::new("plot_target").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
             ui.label("Layout");
             egui::ComboBox::from_id_salt("plot_layout").selected_text(st.target.as_str()).width(190.0).show_ui(ui, |ui| {
                 for n in &targets {
                     if ui.selectable_label(*n == st.target, n).clicked() && *n != st.target {
+                        #[cfg(windows)]
+                        { st.printers = Default::default(); }
                         st.page = plot_page(d, n);
                         st.target = n.clone();
                     }
@@ -1129,6 +1177,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     if k == NEW_TABLE || k == EDIT_TABLE {
                         menu = Some((k, v));
                     } else {
+                        #[cfg(windows)]
+                        st.printers.change(ctx, &mut st.page, k, &v);
+                        #[cfg(not(windows))]
                         apply_page_change(&mut st.page, k, &v);
                     }
                 }
@@ -1155,13 +1206,21 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             });
             sheet_sketch(ui, &st.page, &t);
         });
+        #[cfg(windows)]
+        st.printers.status(ui);
+        #[cfg(windows)]
+        let (native, ready) = (st.printers.name().is_some(), st.printers.ready());
+        #[cfg(not(windows))]
+        let (native, ready) = (false, true);
         ui.separator();
         ui.horizontal(|ui| {
             if model {
                 if ui.button("Apply to Layout").on_hover_text("Remember this plot style table for Model").clicked() {
                     action = Some(("pagesetup", json!({ "layout": "Model", "plotStyleTable": style_label(&st.page) })));
                 }
-            } else if ui.button("Apply to Layout").on_hover_text("Save these settings in the layout's page setup").clicked() {
+            } else if ui.add_enabled(!native, egui::Button::new("Apply to Layout"))
+                .on_disabled_hover_text("Windows driver settings apply only to this print job")
+                .on_hover_text("Save these settings in the layout's page setup").clicked() {
                 let page = &st.page;
                 action = Some((
                     "pagesetup",
@@ -1176,10 +1235,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     }),
                 ));
             }
-            preview = ui.button("Preview").on_hover_text("The sheet as these settings plot it").clicked();
+            preview = ui.add_enabled(ready, egui::Button::new("Preview")).on_hover_text("The sheet as these settings plot it").clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancel = ui.button("Cancel").clicked();
-                ok |= ui.button("OK").clicked();
+                ok |= ui.add_enabled(ready, egui::Button::new(if native { "Print…" } else { "OK" })).clicked();
             });
         });
     });
@@ -1192,8 +1251,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     {
         return action;
     }
-    if cancel {
-        *open = false;
+    if cancel || !*open || busy {
+        if cancel { *open = false; }
+        return action;
     }
     if pick {
         // The dialog comes back with these settings and the picked window (`plot_window_resume`).
@@ -1213,6 +1273,15 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if ok {
+        #[cfg(windows)]
+        if st.printers.name().is_some() {
+            if let Err(e) = windows_print::submit(app, ctx, &st) {
+                app.session.echo(format!("Print failed: {e}"));
+                st.printers.failed(e);
+                set_temp(ctx, "plot_state", st);
+            }
+            return action;
+        }
         let params = plot_params(&st, None);
         let target = st.target.clone();
         if app.services.pick_save.is_some() {
@@ -1347,6 +1416,8 @@ mod plot_dialog_tests {
         let d = cadcraft_doc::Drawing::new_metric();
         PlotState {
             generation: 0,
+            #[cfg(windows)]
+            printers: Default::default(),
             page: plot_page(&d, target),
             target: target.into(),
             window: [0.0, 0.0, 10.0, 10.0],

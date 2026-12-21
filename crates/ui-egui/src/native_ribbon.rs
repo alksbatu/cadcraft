@@ -279,6 +279,24 @@ fn apply_selector(app: &mut crate::CadApp, kind: SelectorKind, name: &str) {
     let _ = app.run(command,params);
 }
 
+// Keep a generous keyboard/mouse target around a small, DPI-scaled open chevron.
+fn chevron(ui: &Ui, rect: Rect, up: bool, active: bool) {
+    let t = crate::theme::Tokens::get();
+    let c = rect.center();
+    let dy = if up { -1.65 } else { 1.65 };
+    let stroke = egui::Stroke::new(1.35, if active { t.icon } else { t.text_dim });
+    ui.painter().line(vec![c + vec2(-3.5, -dy), c + vec2(0., dy), c + vec2(3.5, -dy)], stroke);
+}
+
+fn panel_options(ui: &mut Ui, label: String, contents: impl FnOnce(&mut Ui)) {
+    let button = egui::Button::new("").min_size(vec2(20., 19.)).frame(false);
+    let (response, menu) = egui::containers::menu::MenuButton::from_button(button).ui(ui, contents);
+    let open = menu.is_some();
+    chevron(ui, response.rect, open, open || response.hovered() || response.has_focus());
+    icons::describe_control(ui, &response, &label, None, false);
+    response.on_hover_text(label);
+}
+
 fn selector_column(ui: &mut Ui, rect: Rect, kinds: &[SelectorKind], choices: DrawingChoices<'_>, ready: bool, changed: &mut Option<SelectorChange>) {
     // One or two equal-height rows; their layout never alters the panel grid.
     let row_height = BODY_HEIGHT / 2.0;
@@ -299,6 +317,7 @@ fn selector_column(ui: &mut Ui, rect: Rect, kinds: &[SelectorKind], choices: Dra
             let combo = egui::ComboBox::from_id_salt("current")
                 .width((row.width()-4.0).max(20.0))
                 .selected_text(short)
+                .icon(|ui, rect, _, open| chevron(ui, rect, open, open))
                 .show_ui(ui, |ui| {
                     // A project may contain hundreds of named layers and styles.
                     if let Some(d) = choices {
@@ -353,6 +372,9 @@ pub(super) struct RibbonPrefs {
     active: u32,
     place: Place,
     collapsed: bool,
+    /// Display choice only. The large flags, panel widths and docking remain untouched.
+    #[serde(default)]
+    icons_only: bool,
     #[serde(skip)]
     pub(super) editor_open: bool,
     #[serde(skip)]
@@ -398,7 +420,7 @@ impl Default for RibbonPrefs {
             tab("Manage", vec![("Drawing utilities",list(MANAGE),false)]),
             tab("My Tools", vec![("My Tools",Vec::new(),true)]),
         ];
-        let mut prefs = Self { grouped_tabs: false, workspace_width: None, extended_home: false, active: tabs[0].id, tabs, place: Place::Top, collapsed: false, editor_open: false, selected_tab: 0, selected_panel: 0, reset_pending: false };
+        let mut prefs = Self { grouped_tabs: false, workspace_width: None, extended_home: false, active: tabs[0].id, tabs, place: Place::Top, collapsed: false, icons_only: false, editor_open: false, selected_tab: 0, selected_panel: 0, reset_pending: false };
         prefs.upgrade_home();
         prefs.group_related_tabs();
         prefs
@@ -1018,7 +1040,23 @@ fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], c
         let menu_rect = Rect::from_min_max(pos2(rect.right()-25.0,footer_y+1.0),pos2(rect.right()-3.0,rect.bottom()-1.0));
         let mut menu = ui.new_child(egui::UiBuilder::new().id_salt("ribbon_panel_menu").max_rect(menu_rect).layout(egui::Layout::top_down(egui::Align::Center)));
         menu.spacing_mut().button_padding = vec2(3.0,1.0);
-        menu.menu_button("▾", |ui| panel_menu(ui,p)).response.on_hover_text("Add or remove related commands; customize, dock or float");
+        panel_options(&mut menu, format!("{} · commands and docking", p.title), |ui| panel_menu(ui, p));
+    });
+}
+
+fn display_choice(ui: &mut Ui, prefs: &mut RibbonPrefs) {
+    ui.horizontal(|ui| {
+        ui.label("Display");
+        let full = ui.selectable_label(!prefs.icons_only, "Ribbon").clicked();
+        let icons = ui.selectable_label(prefs.icons_only, "Icons only").clicked();
+        if full || icons {
+            prefs.icons_only = icons;
+            prefs.collapsed = false;
+            // A full panel needs a horizontal surface. Reuse the saved top layout.
+            if full && !matches!(prefs.place, Place::Top | Place::Floating) {
+                prefs.place = Place::Top;
+            }
+        }
     });
 }
 
@@ -1030,16 +1068,18 @@ fn ribbon_body(ui: &mut Ui, controls: &mut super::Controls, prefs: &mut RibbonPr
         ui.spacing_mut().item_spacing.x = 3.0;
         ui.menu_button("⋯", |ui| {
             ui.menu_button("Workspace", |ui| controls.fallback(ui));
+            display_choice(ui, prefs);
             if ui.button("Customize Ribbon...").clicked() { prefs.editor_open = true; ui.close(); }
             ui.separator();
             for p in Place::WHOLE {
                 if ui.selectable_label(prefs.place == p, p.label()).clicked() { prefs.place = p; ui.close(); }
             }
         }).response.on_hover_text("Ribbon settings and docking");
-        if ui.button(if prefs.collapsed { "▾" } else { "▴" })
-            .on_hover_text(if prefs.collapsed { "Expand ribbon" } else { "Collapse ribbon" }).clicked() {
-            prefs.collapsed = !prefs.collapsed;
-        }
+        let label = if prefs.collapsed { "Expand ribbon" } else { "Collapse ribbon" };
+        let toggle = ui.add(egui::Button::new("").min_size(vec2(22., 22.)).frame(false));
+        chevron(ui, toggle.rect, !prefs.collapsed, toggle.hovered() || toggle.has_focus());
+        icons::describe_control(ui, &toggle, label, None, false);
+        if toggle.on_hover_text(label).clicked() { prefs.collapsed = !prefs.collapsed; }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             egui::ScrollArea::horizontal().id_salt("ribbon_tabs").show(ui, |ui| {
                 for tab in &prefs.tabs {
@@ -1053,6 +1093,17 @@ fn ribbon_body(ui: &mut Ui, controls: &mut super::Controls, prefs: &mut RibbonPr
     if prefs.collapsed { return; }
     let saved = &mut prefs.workspace_width;
     let Some(tab) = prefs.tabs.iter_mut().find(|t| t.id == prefs.active) else { return };
+    if prefs.icons_only {
+        egui::ScrollArea::horizontal().id_salt(("ribbon_icons", tab.id)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(1., 1.);
+                for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) {
+                    side_panel(ui, p, shared, choices, ready, clicked, changed);
+                }
+            });
+        });
+        return;
+    }
     let view = tab.title.eq_ignore_ascii_case("View");
     if vertical {
         egui::ScrollArea::both().id_salt("ribbon_vertical_body").show(ui, |ui| {
@@ -1093,7 +1144,7 @@ fn side_panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choice
         let (handle, _) = ui.allocate_exact_size(size, Sense::hover());
         grip(ui, p, handle, !vertical);
         ui.spacing_mut().item_spacing = vec2(1.0, 1.0);
-        ui.menu_button("▾", |ui| {
+        panel_options(ui, format!("{} · options and docking", p.title), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             if let Some(d) = choices && p.show_selectors && !p.shared_tools {
                 for &kind in SelectorKind::for_family(p.family.unwrap_or_else(|| infer_family(p))) {
@@ -1113,7 +1164,7 @@ fn side_panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choice
                 }
             }
             panel_menu(ui, p);
-        }).response.on_hover_text(format!("{} · options and docking", p.title));
+        });
         let mut draw = |index, mut tool: RibbonTool| {
             tool.large = false;
             let (rect, _) = ui.allocate_exact_size(vec2(30.0, 28.0), Sense::hover());
@@ -1145,7 +1196,8 @@ fn icon_strip(ui: &mut Ui, controls: &mut super::Controls, edge: Place, r: &mut 
                 }
             }
             ui.separator();
-            if ui.button("Return ribbon to top").clicked() {
+            if ui.button("Show full ribbon at top").clicked() {
+                r.icons_only = false;
                 r.place = Place::Top;
                 r.collapsed = false;
                 ui.close();
@@ -1181,7 +1233,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     });
     let place = ribbon.place;
     if Place::EDGES.contains(&place) {
-        let size = if place != Place::Top { SIDE_WIDTH } else if ribbon.collapsed { 30.0 } else { 144.0 };
+        let size = if place != Place::Top { SIDE_WIDTH } else if ribbon.collapsed { 30.0 } else if ribbon.icons_only { 68.0 } else { 144.0 };
         dock(place, "cc_editable_ribbon", size).show(ui, |ui| {
             if place == Place::Top {
                 let bounds = ui.max_rect();
@@ -1304,6 +1356,7 @@ fn edit_layout(ui: &mut Ui, r: &mut RibbonPrefs) {
     let mut add = false;
     let mut remove = false;
     let mut swap = None;
+    display_choice(ui, r);
     ui.horizontal(|ui| {
         ui.label("Ribbon");
         place_menu(ui, &mut r.place, &Place::WHOLE);
@@ -1483,6 +1536,24 @@ mod tests {
         assert_eq!(saved.tabs[0].panels[1].place, Place::Ribbon);
         relocate(&mut saved, id, DropTarget::Ribbon(Some((next,false))));
         assert_eq!(saved.tabs[0].panels[0].id, id);
+    }
+
+    #[test]
+    fn icons_only_preserves_v9_custom_panels_and_sizes() {
+        let mut old = RibbonPrefs::default();
+        old.tabs[0].panels[0].width = Some(333.);
+        old.tabs[0].panels[0].tools[0].button.label = "Custom".into();
+        let mut json = serde_json::to_value(old).unwrap();
+        json.as_object_mut().unwrap().remove("iconsOnly");
+        let mut restored: RibbonPrefs = serde_json::from_value(json).unwrap();
+        restored.sanitize();
+        assert!(!restored.icons_only);
+        let panels = serde_json::to_value(&restored.tabs).unwrap();
+        restored.icons_only = true;
+        let mut next: RibbonPrefs = serde_json::from_value(serde_json::to_value(restored).unwrap()).unwrap();
+        next.sanitize();
+        assert!(next.icons_only);
+        assert_eq!(serde_json::to_value(next.tabs).unwrap(), panels);
     }
 
     #[test]
