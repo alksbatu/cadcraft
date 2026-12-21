@@ -35,7 +35,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $compiler /nologo /target:exe /platform:x64 /optimize+ /out:AKSCadPrint.exe /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll tools/windows-print/AKSCadPrint.cs
+          $source = (Resolve-Path -LiteralPath '.\tools\windows-print\AKSCadPrint.cs').Path
+          & $compiler /nologo /target:exe /platform:x64 /optimize+ /out:AKSCadPrint.exe /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll $source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\AKSCadPrint.exe --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
