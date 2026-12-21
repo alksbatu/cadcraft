@@ -1,7 +1,8 @@
 //! CADCraft's icon set, drawn in code (original work, MIT OR Apache-2.0 with the codebase).
 //!
 //! Icons are line drawings on a 24×24 design grid: light strokes for existing geometry, blue for
-//! the geometry a command creates and orange dots for picked points.
+//! the geometry a command creates and amber dots for picked points. Green and coral
+//! highlight small add/confirm and remove marks without replacing their shapes.
 
 use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2};
 
@@ -168,6 +169,8 @@ struct Pen<'a> {
     base: Color32,
     acc: Color32,
     pt: Color32,
+    positive: Color32,
+    remove: Color32,
 }
 
 impl Pen<'_> {
@@ -181,11 +184,14 @@ impl Pen<'_> {
     fn st(&self, c: Color32) -> Stroke {
         Stroke::new(self.w, c)
     }
+    fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, color: Color32) {
+        self.p.line_segment([self.at(x1, y1), self.at(x2, y2)], self.st(color));
+    }
     fn l(&self, x1: f32, y1: f32, x2: f32, y2: f32) {
-        self.p.line_segment([self.at(x1, y1), self.at(x2, y2)], self.st(self.base));
+        self.line(x1, y1, x2, y2, self.base);
     }
     fn la(&self, x1: f32, y1: f32, x2: f32, y2: f32) {
-        self.p.line_segment([self.at(x1, y1), self.at(x2, y2)], self.st(self.acc));
+        self.line(x1, y1, x2, y2, self.acc);
     }
     fn poly(&self, pts: &[(f32, f32)], closed: bool, c: Color32) {
         let mut v: Vec<Pos2> = pts.iter().map(|(x, y)| self.at(*x, *y)).collect();
@@ -246,7 +252,16 @@ impl Pen<'_> {
 pub fn paint(p: &Painter, rect: Rect, icon: Icon, dim: bool) {
     let t = Tokens::get();
     let alpha = |c: Color32| if dim { c.gamma_multiply(0.4) } else { c };
-    let pen = Pen { p, r: rect, w: (rect.width() / 14.5).clamp(1.15, 1.85), base: alpha(t.icon), acc: alpha(t.icon_accent), pt: alpha(t.icon_point) };
+    let pen = Pen {
+        p,
+        r: rect,
+        w: (rect.width() / 14.5).clamp(1.15, 1.85),
+        base: alpha(t.icon),
+        acc: alpha(t.icon_accent),
+        pt: alpha(t.icon_point),
+        positive: alpha(t.icon_positive),
+        remove: alpha(t.icon_remove),
+    };
     let (b, a) = (pen.base, pen.acc);
     if paint_workspace(&pen, icon) { return; }
     paint_file_view(&pen, icon, b, a, dim);
@@ -267,16 +282,16 @@ fn paint_workspace(p: &Pen<'_>, icon: Icon) -> bool {
     match icon {
         Icon::ClipboardPaste => {
             p.poly(&[(7.,5.),(4.,5.),(4.,22.),(20.,22.),(20.,5.),(17.,5.)],false,b);
-            p.rect(8.,2.,8.,5.,b);
+            p.rect(8.,2.,8.,5.,p.pt);
             p.la(8.,12.,16.,12.);
             p.la(8.,16.,14.,16.);
         }
         Icon::Scissors => {
-            p.c(5.5,17.5,3.3,b);
-            p.c(18.5,17.5,3.3,b);
+            p.c(5.5,17.5,3.3,p.remove);
+            p.c(18.5,17.5,3.3,p.remove);
             p.l(8.,15.,20.,3.);
             p.l(16.,15.,4.,3.);
-            p.fill_c(12.,11.,1.7,p.pt);
+            p.fill_c(12.,11.,1.7,b);
         }
         Icon::CopySheets | Icon::CopyBase => {
             p.poly(&[(6.,16.),(3.,16.),(3.,2.),(15.,2.),(15.,5.)],false,a);
@@ -286,7 +301,7 @@ fn paint_workspace(p: &Pen<'_>, icon: Icon) -> bool {
                 p.la(11.,16.,16.,16.);
             } else {
                 p.poly(&[(8.,21.),(8.,7.),(20.,7.),(20.,11.)],false,b);
-                p.c(17.,17.,3.3,b);
+                p.c(17.,17.,3.3,p.pt);
                 p.l(11.,17.,23.,17.);
                 p.l(17.,11.,17.,23.);
             }
@@ -306,16 +321,16 @@ fn paint_workspace(p: &Pen<'_>, icon: Icon) -> bool {
         }
         Icon::AuditDrawing => {
             p.c(10.,10.,8.,b);
-            p.poly(&[(6.,10.),(9.,13.),(14.,7.)],false,b);
+            p.poly(&[(6.,10.),(9.,13.),(14.,7.)],false,p.positive);
             p.l(16.,16.,22.,22.);
             p.l(16.,17.,21.,22.);
         }
         Icon::PurgeUnused => {
-            p.l(3.,6.,21.,6.);
-            p.poly(&[(9.,5.),(9.,2.),(15.,2.),(15.,5.)],false,b);
+            p.line(3., 6., 21., 6., p.remove);
+            p.poly(&[(9.,5.),(9.,2.),(15.,2.),(15.,5.)],false,p.remove);
             p.poly(&[(5.,8.),(6.,21.),(18.,21.),(19.,8.)],false,b);
-            p.la(10.,10.,10.,18.);
-            p.la(14.,10.,14.,18.);
+            p.l(10.,10.,10.,18.);
+            p.l(14.,10.,14.,18.);
         }
         Icon::RemoveDuplicates => {
             p.la(2.,4.,22.,4.);
@@ -332,7 +347,7 @@ fn paint_workspace(p: &Pen<'_>, icon: Icon) -> bool {
         }
         Icon::EditPolyline => {
             p.poly(&[(3.,18.),(9.,5.),(20.,10.)],false,a);
-            for (x,y) in [(3.,18.),(9.,5.),(20.,10.)] { p.fill_rect(x-2.,y-2.,4.,4.,b); }
+            for (x,y) in [(3.,18.),(9.,5.),(20.,10.)] { p.fill_rect(x-2.,y-2.,4.,4.,p.pt); }
         }
         Icon::AlignObjects => {
             p.l(3.,21.,21.,21.);
@@ -350,14 +365,14 @@ fn paint_file_view(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool)
     match icon {
         New => {
             pen.poly(&[(6.0, 3.0), (15.0, 3.0), (19.0, 7.0), (19.0, 21.0), (6.0, 21.0)], true, b);
-            pen.poly(&[(15.0, 3.0), (15.0, 7.0), (19.0, 7.0)], false, b);
+            pen.poly(&[(15.0, 3.0), (15.0, 7.0), (19.0, 7.0)], false, a);
         }
         Open => {
             pen.poly(&[(3.0, 6.0), (9.0, 6.0), (11.0, 8.0), (20.0, 8.0), (20.0, 19.0), (3.0, 19.0)], true, b);
-            pen.poly(&[(3.0, 19.0), (6.0, 11.0), (22.0, 11.0), (20.0, 19.0)], false, b);
+            pen.poly(&[(3.0, 19.0), (6.0, 11.0), (22.0, 11.0), (20.0, 19.0)], false, pen.pt);
         }
         Save | SaveAs => {
-            pen.poly(&[(4.0, 4.0), (17.0, 4.0), (20.0, 7.0), (20.0, 20.0), (4.0, 20.0)], true, b);
+            pen.poly(&[(4.0, 4.0), (17.0, 4.0), (20.0, 7.0), (20.0, 20.0), (4.0, 20.0)], true, a);
             pen.rect(8.0, 4.0, 8.0, 5.0, b);
             pen.rect(7.0, 13.0, 10.0, 7.0, b);
             if icon == SaveAs {
@@ -367,9 +382,9 @@ fn paint_file_view(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool)
                     Tokens::get().panel,
                     Stroke::NONE,
                 ));
-                pen.poly(&[(12.6, 19.4), (20.6, 11.4), (23.6, 14.4), (15.6, 22.4)], true, a);
-                pen.la(19.0, 13.0, 22.0, 16.0);
-                pen.tri([(12.6, 19.4), (15.6, 22.4), (10.8, 24.0)], a);
+                pen.poly(&[(12.6, 19.4), (20.6, 11.4), (23.6, 14.4), (15.6, 22.4)], true, pen.pt);
+                pen.l(19.0, 13.0, 22.0, 16.0);
+                pen.tri([(12.6, 19.4), (15.6, 22.4), (10.8, 24.0)], pen.pt);
             }
         }
         Undo | Redo => {
@@ -394,7 +409,7 @@ fn paint_file_view(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool)
         Plot => {
             pen.rect(4.0, 9.0, 16.0, 8.0, b);
             pen.rect(7.0, 4.0, 10.0, 5.0, b);
-            pen.rect(7.0, 14.0, 10.0, 7.0, b);
+            pen.rect(7.0, 14.0, 10.0, 7.0, a);
         }
         Preview => {
             // A smaller printer on the left and the magnifier clear of it on the right.
@@ -417,13 +432,14 @@ fn paint_file_view(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool)
         Import | Export => {
             pen.poly(&[(5.0, 3.0), (14.0, 3.0), (18.0, 7.0), (18.0, 21.0), (5.0, 21.0)], true, b);
             // A large, thick arrow: into the page for Import, out of it for Export.
-            let thick = Stroke::new(pen.w * 2.0, a);
+            let arrow = if icon == Import { pen.positive } else { a };
+            let thick = Stroke::new(pen.w * 2.0, arrow);
             if icon == Import {
                 pen.p.line_segment([pen.at(0.5, 13.0), pen.at(8.0, 13.0)], thick);
-                pen.big_arrow(14.5, 13.0, 1.0, 0.0, 7.0, 5.0, a);
+                pen.big_arrow(14.5, 13.0, 1.0, 0.0, 7.0, 5.0, arrow);
             } else {
                 pen.p.line_segment([pen.at(9.0, 13.0), pen.at(17.0, 13.0)], thick);
-                pen.big_arrow(24.0, 13.0, 1.0, 0.0, 7.0, 5.0, a);
+                pen.big_arrow(24.0, 13.0, 1.0, 0.0, 7.0, 5.0, arrow);
             }
         }
         Attach => {
@@ -492,7 +508,7 @@ fn paint_document_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim:
             }
         }
         Blocks => {
-            pen.poly(&[(12.0, 3.0), (20.0, 7.0), (12.0, 11.0), (4.0, 7.0)], true, b);
+            pen.poly(&[(12.0, 3.0), (20.0, 7.0), (12.0, 11.0), (4.0, 7.0)], true, a);
             pen.poly(&[(4.0, 7.0), (4.0, 16.0), (12.0, 20.0), (20.0, 16.0), (20.0, 7.0)], false, b);
             pen.l(12.0, 11.0, 12.0, 20.0);
         }
@@ -511,7 +527,7 @@ fn paint_draw_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool
     match icon {
         Help => {
             pen.c(12.0, 12.0, 9.0, b);
-            pen.text(12.0, 12.5, "?", 12.0, b);
+            pen.text(12.0, 12.5, "?", 12.0, a);
         }
         Line => {
             pen.la(4.0, 20.0, 20.0, 4.0);
@@ -632,7 +648,7 @@ fn paint_draw_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool
             pen.l(9.0, 8.0, 9.0, 20.0);
             pen.l(15.0, 8.0, 15.0, 20.0);
         }
-        Text => pen.text(12.0, 12.5, "A", 19.0, b),
+        Text => pen.text(12.0, 12.5, "A", 19.0, a),
         MText => {
             pen.text(9.0, 11.0, "A", 15.0, b);
             pen.la(14.0, 15.0, 21.0, 15.0);
@@ -647,8 +663,8 @@ fn paint_edit_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
     use Icon::*;
     match icon {
         Move => {
-            pen.la(12.0, 6.0, 12.0, 18.0);
-            pen.la(6.0, 12.0, 18.0, 12.0);
+            pen.l(12.0, 6.0, 12.0, 18.0);
+            pen.l(6.0, 12.0, 18.0, 12.0);
             pen.big_arrow(12.0, 1.5, 0.0, -1.0, 5.5, 3.3, a);
             pen.big_arrow(12.0, 22.5, 0.0, 1.0, 5.5, 3.3, a);
             pen.big_arrow(1.5, 12.0, -1.0, 0.0, 5.5, 3.3, a);
@@ -692,13 +708,13 @@ fn paint_edit_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
             // Scissors cutting a line in two: the line's halves apart under the blades.
             pen.l(1.5, 20.0, 9.0, 20.0);
             pen.l(15.0, 20.0, 22.5, 20.0);
-            pen.c(7.5, 4.5, 3.0, a);
-            pen.c(16.5, 4.5, 3.0, a);
-            pen.poly(&[(9.3, 6.9), (14.6, 18.5)], false, a);
-            pen.poly(&[(14.7, 6.9), (9.4, 18.5)], false, a);
-            pen.tri([(14.6, 18.5), (13.0, 13.5), (11.8, 14.6)], a);
-            pen.tri([(9.4, 18.5), (11.0, 13.5), (12.2, 14.6)], a);
-            pen.fill_c(12.0, 12.6, 1.3, pen.pt);
+            pen.c(7.5, 4.5, 3.0, pen.remove);
+            pen.c(16.5, 4.5, 3.0, pen.remove);
+            pen.poly(&[(9.3, 6.9), (14.6, 18.5)], false, b);
+            pen.poly(&[(14.7, 6.9), (9.4, 18.5)], false, b);
+            pen.tri([(14.6, 18.5), (13.0, 13.5), (11.8, 14.6)], b);
+            pen.tri([(9.4, 18.5), (11.0, 13.5), (12.2, 14.6)], b);
+            pen.fill_c(12.0, 12.6, 1.3, pen.remove);
         }
         Extend => {
             pen.l(21.0, 2.0, 21.0, 22.0);
@@ -724,8 +740,8 @@ fn paint_edit_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
             pen.fill_c(12.0, 12.0, 2.0, pen.pt);
         }
         Erase => {
-            pen.poly(&[(4.0, 16.0), (13.0, 7.0), (19.0, 13.0), (12.0, 20.0), (8.0, 20.0)], true, b);
-            pen.la(9.0, 11.0, 15.0, 17.0);
+            pen.poly(&[(4.0, 16.0), (13.0, 7.0), (19.0, 13.0), (12.0, 20.0), (8.0, 20.0)], true, pen.remove);
+            pen.l(9.0, 11.0, 15.0, 17.0);
             pen.l(8.0, 20.0, 20.0, 20.0);
         }
         Stretch => {
@@ -766,10 +782,10 @@ fn paint_edit_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
             pen.arrow_tip(21.0, 12.0, 1.0, 0.0, a);
         }
         MatchProp => {
-            pen.rect(4.0, 3.0, 14.0, 6.0, b);
+            pen.rect(4.0, 3.0, 14.0, 6.0, pen.pt);
             pen.l(18.0, 6.0, 20.0, 6.0);
             pen.poly(&[(20.0, 6.0), (20.0, 11.0), (11.0, 11.0), (11.0, 14.0)], false, b);
-            pen.fill_rect(9.5, 14.0, 3.0, 8.0, a);
+            pen.fill_rect(9.5, 14.0, 3.0, 8.0, b);
         }
         _ => {}
     }
@@ -842,8 +858,11 @@ fn paint_dimensions(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
             pen.l(15.0, 6.0, 22.0, 6.0);
             pen.l(15.0, 10.0, 21.0, 10.0);
             match icon {
-                AddLeader => { pen.l(15.,18.,23.,18.); pen.l(19.,14.,19.,22.); }
-                RemoveLeader => pen.l(15.,18.,23.,18.),
+                AddLeader => {
+                    pen.line(15., 18., 23., 18., pen.positive);
+                    pen.line(19., 14., 19., 22., pen.positive);
+                }
+                RemoveLeader => pen.line(15., 18., 23., 18., pen.remove),
                 AlignLeaders => { pen.l(13.,14.,13.,22.); pen.la(13.,16.,22.,16.); pen.la(13.,20.,19.,20.); }
                 _ => {}
             }
@@ -853,14 +872,14 @@ fn paint_dimensions(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
             pen.poly(&[(1.0, 8.0), (1.0, 15.0), (9.0, 19.0), (17.0, 15.0), (17.0, 8.0)], false, b);
             match icon {
                 BlockCreate => {
-                    pen.l(16.,4.,23.,4.);
-                    pen.l(19.5,0.8,19.5,7.5);
+                    pen.line(16., 4., 23., 4., pen.positive);
+                    pen.line(19.5, 0.8, 19.5, 7.5, pen.positive);
                 }
                 Insert => {
                     pen.la(14.0, 20.0, 22.0, 20.0);
                     pen.arrow_tip(13.0, 20.0, -1.0, 0.0, a);
                 }
-                BlockEdit => pen.la(14.0, 22.0, 22.0, 14.0),
+                BlockEdit => pen.line(14.0, 22.0, 22.0, 14.0, pen.pt),
                 _ => pen.text(19.0, 19.0, "A", 9.0, a),
             }
         }
@@ -873,28 +892,31 @@ fn paint_block_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: bo
     match icon {
         LayerOff | LayerIso | LayerFreeze | LayerLock | LayerMatch | MakeCurrent | LayerPrev => {
             pen.poly(&[(1.5,7.),(9.,3.),(16.5,7.),(9.,11.)],true,b);
-            pen.poly(&[(1.5,11.5),(9.,15.5),(11.,14.5)],false,a);
+            pen.poly(&[(1.5,11.5),(9.,15.5),(11.,14.5)],false,b);
             let (x,y) = (17.,16.);
             match icon {
                 LayerOff => {
                     pen.c(x,y,4.5,b);
-                    pen.l(12.,21.,22.,11.);
+                    pen.line(12., 21., 22., 11., pen.remove);
                 }
                 LayerIso => {
                     pen.poly(&[(11.,16.),(14.,13.),(17.,12.),(20.,13.),(23.,16.),(20.,19.),(17.,20.),(14.,19.)],true,b);
-                    pen.fill_c(x,y,1.9,b);
+                    pen.fill_c(x,y,1.9,a);
                 }
                 LayerFreeze => {
                     for (dx,dy) in [(0.,5.8),(5.,3.),(-5.,3.)] {
-                        pen.l(x-dx,y-dy,x+dx,y+dy);
+                        pen.la(x-dx,y-dy,x+dx,y+dy);
                     }
                 }
-                LayerLock => { pen.rect(13.,15.,8.,7.,b); pen.arc(17.,15.,3.,0.,180.,b); }
-                LayerMatch => { pen.l(12.,14.,22.,14.); pen.l(12.,19.,22.,19.); }
-                MakeCurrent => pen.poly(&[(11.,16.),(15.,20.),(22.,11.)],false,b),
+                LayerLock => {
+                    pen.rect(13.,15.,8.,7.,pen.pt);
+                    pen.arc(17.,15.,3.,0.,180.,pen.pt);
+                }
+                LayerMatch => { pen.l(12.,14.,22.,14.); pen.la(12.,19.,22.,19.); }
+                MakeCurrent => pen.poly(&[(11.,16.),(15.,20.),(22.,11.)],false,pen.positive),
                 _ => {
-                    pen.arc(x,y,5.,145.,410.,b);
-                    pen.big_arrow(12.,14.,-1.,1.,4.,3.,b);
+                    pen.arc(x,y,5.,145.,410.,a);
+                    pen.big_arrow(12.,14.,-1.,1.,4.,3.,a);
                 }
             }
         }
@@ -1107,7 +1129,7 @@ fn paint_navigation_controls(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, 
             pen.l(18.0, 6.0, 6.0, 18.0);
         }
         Search => {
-            pen.c(10.0, 10.0, 6.0, b);
+            pen.c(10.0, 10.0, 6.0, a);
             pen.l(14.5, 14.5, 20.0, 20.0);
         }
         Menu => {
@@ -1216,7 +1238,7 @@ fn paint_constraints(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: boo
         }
         List => {
             for y in [6.0, 11.0, 16.0] {
-                pen.fill_c(5.0, y, 1.2, b);
+                pen.fill_c(5.0, y, 1.2, a);
                 pen.l(8.0, y, 20.0, y);
             }
         }
