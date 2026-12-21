@@ -64,7 +64,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     let (refit, twist) = (crate::view::saved_view(&st.doc).is_none(), st.view().twist);
     // open_drawing has already said so when the host's own extents were too large for a view.
     let host_too_large = st.open_fit_refused;
-    let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref());
+    let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref(), &s.trusted_xref_shares);
     st.saved = st.doc.clone();
     let ext = st.doc.extents(&cadcraft_doc::Space::Model);
     let mut too_large = false;
@@ -127,11 +127,11 @@ fn reference_count(d: &Drawing, key: &str) -> usize {
 }
 
 /// One xref as `?` and the palette list it.
-fn describe(d: &Drawing, b: &Block, host: Option<&str>) -> Value {
+fn describe(d: &Drawing, b: &Block, host: Option<&str>, shares: &[String]) -> Value {
     let refs = reference_count(d, &b.name);
     let status = if refs == 0 && b.xref_status == XrefStatus::Loaded { "Unreferenced" } else { b.xref_status.label() };
     let found =
-        b.xref_path.as_deref().and_then(|p| load::find(p, host.map(std::path::Path::new), false).ok()).map(|f| f.to_string_lossy().into_owned());
+        b.xref_path.as_deref().and_then(|p| load::find_xref(p, host.map(std::path::Path::new), false, shares).ok()).map(|f| f.to_string_lossy().into_owned());
     json!({
         "name": b.name,
         "path": b.xref_path,
@@ -212,7 +212,7 @@ fn run_xattach(s: &mut Session, p: &Value) -> Result<Value> {
     let h = insert_with(s, &key, at, scale, rotation, None, &serde_json::Map::new())?;
     let host = host(s);
     let d = s.doc()?;
-    let info = d.block(&key).map(|b| describe(d, b, host.as_deref()));
+    let info = d.block(&key).map(|b| describe(d, b, host.as_deref(), &s.trusted_xref_shares));
     Ok(json!({ "name": key, "handle": h.hex(), "xref": info }))
 }
 
@@ -301,12 +301,13 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
             let pattern = str_param(p, "names").unwrap_or("*");
             let d = s.doc()?;
             let names = matching(d, pattern);
-            let list: Vec<Value> = names.iter().filter_map(|n| d.block(n)).map(|b| describe(d, b, host.as_deref())).collect();
+            let list: Vec<Value> = names.iter().filter_map(|n| d.block(n)).map(|b| describe(d, b, host.as_deref(), &s.trusted_xref_shares)).collect();
             Ok(json!({ "xrefs": list }))
         }
         "reload" | "r" => {
             let names = named(s, "-xref", p)?;
-            let out = load::load_each(s.doc_mut()?, &names, host.as_deref(), false);
+            let shares = s.trusted_xref_shares.clone();
+            let out = load::load_each_trusted(s.doc_mut()?, &names, host.as_deref(), false, &shares);
             echo_all(s, &out);
             Ok(
                 json!({ "xrefs": out.iter().filter(|o| !o.name.is_empty()).map(|o| json!({"name": o.name, "status": o.status.label(), "detail": o.detail})).collect::<Vec<_>>() }),
@@ -444,7 +445,7 @@ fn run_xopen(s: &mut Session, p: &Value) -> Result<Value> {
     let b = d.block(&name).ok_or_else(|| bad("xopen", format!("no xref \"{name}\"")))?;
     let path = b.xref_path.clone().ok_or_else(|| bad("xopen", format!("\"{name}\" is not an xref")))?;
     let host = host(s);
-    let file = load::find(&path, host.as_deref().map(std::path::Path::new), false).map_err(|m| match m {
+    let file = load::find_xref(&path, host.as_deref().map(std::path::Path::new), false, &s.trusted_xref_shares).map_err(|m| match m {
         load::Missing::NotFound => bad("xopen", format!("{path}: file not found")),
         load::Missing::Refused(r) => bad("xopen", format!("{path}: not opened, {r}")),
         load::Missing::OutsideRoots => {

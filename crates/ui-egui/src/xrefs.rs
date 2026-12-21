@@ -149,6 +149,8 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     });
     ui.add_space(6.0);
+    #[cfg(windows)]
+    network_settings(app, ui, &rows);
     if rows.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -262,4 +264,112 @@ fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>)
             ui.data_mut(|d| d.remove::<String>(path_id));
         }
     });
+}
+
+/// Approve a single UNC share from a visible Xref. The drawing cannot grant
+/// permission itself. Reload only its affected references, never unloaded ones.
+#[cfg(windows)]
+fn trust_and_reload(app: &mut CadApp, share: &str) {
+    if app.session.trusted_xref_shares.iter().any(|s| s.eq_ignore_ascii_case(share)) { return; }
+    let Ok(doc) = app.session.doc() else { return };
+    let names: Vec<String> = doc.blocks.values().filter(|b| {
+        !b.name.contains('|') && b.xref_status != cadcraft_doc::XrefStatus::Unloaded &&
+        b.xref_path.as_deref().and_then(cadcraft_engine::doc_path::xref_share)
+            .is_some_and(|s| s.eq_ignore_ascii_case(share))
+    }).map(|b| b.name.clone()).collect();
+    if names.is_empty() { return; }
+    app.session.trusted_xref_shares.push(share.to_owned());
+    if let Err(e) = app.run("-xref", json!({"option":"reload","exact":true,"names":names})) {
+        app.set_status(e);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn network_prompt(app: &mut CadApp, ctx: &egui::Context) {
+    use cadcraft_engine::doc_path::{self, Refused};
+    if app.ui.dialog.is_some() || app.session.prompting() || app.session.lisp_running() { return; }
+    let Ok(st) = app.session.state() else { return };
+    let uid = st.uid;
+    let key = egui::Id::new(("aks-network-xref", uid));
+    let cache = egui::Id::new(("aks-network-check", uid));
+    let skipped = ctx.data(|d| d.get_temp::<Vec<String>>(key)).unwrap_or_default();
+    let version = (st.revision, skipped.len(), app.session.trusted_xref_shares.len());
+    let pending = if let Some((v, entry)) = ctx.data(|d|
+        d.get_temp::<((u64, usize, usize), Option<(String, String)>)>(cache)) && v == version {
+        entry
+    } else {
+        let host = st.path.as_deref().map(std::path::Path::new);
+        let entry = st.doc.blocks.values().find_map(|b| {
+            if b.name.contains('|') || b.xref_status != cadcraft_doc::XrefStatus::Unresolved { return None; }
+            let path = b.xref_path.as_deref()?;
+            let share = doc_path::xref_share(path)?;
+            if app.session.trusted_xref_shares.iter().chain(&skipped).any(|s| s.eq_ignore_ascii_case(&share))
+                || doc_path::resolve(path, host) != Err(Refused::Network) { return None; }
+            Some((share, path.to_owned()))
+        });
+        ctx.data_mut(|d| d.insert_temp(cache, (version, entry.clone())));
+        entry
+    };
+    let Some((share, path)) = pending else { return };
+    let mut open = true;
+    let (mut trust, mut skip) = (false, false);
+    egui::Window::new("Network drawing reference").id(key.with("dialog")).open(&mut open)
+        .collapsible(false).default_width(440.).show(ctx, |ui| {
+            ui.label("This drawing references a file on a Windows share.");
+            ui.strong(&share);
+            ui.label(&path);
+            ui.separator();
+            ui.label("Trust this share only if you recognize it. Windows may sign in when it connects. AKSCad will remember the share for DWG and DXF references in other drawings.");
+            ui.horizontal(|ui| {
+                skip = ui.button("Skip").clicked();
+                trust = ui.button("Trust share and reload").clicked();
+            });
+        });
+    if trust && open {
+        trust_and_reload(app, &share);
+    } else if skip || !open {
+        let mut ignored = skipped;
+        ignored.push(share);
+        ctx.data_mut(|d| d.insert_temp(key, ignored));
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(windows)]
+fn network_settings(app: &mut CadApp, ui: &mut egui::Ui, rows: &[Row]) {
+    let mut shares = Vec::<String>::new();
+    for row in rows.iter().filter(|r| r.status != "Unloaded") {
+        if let Some(share) = cadcraft_engine::doc_path::xref_share(&row.path)
+            && !app.session.trusted_xref_shares.iter().chain(&shares).any(|s| s.eq_ignore_ascii_case(&share)) {
+            shares.push(share);
+        }
+    }
+    if shares.is_empty() && app.session.trusted_xref_shares.is_empty() { return; }
+    ui.collapsing("Network Xref shares", |ui| {
+        ui.label("Only trust shares you recognize. Windows may sign in automatically.");
+        for share in shares {
+            ui.label(&share);
+            if ui.button("Trust share and reload").clicked() { trust_and_reload(app, &share); }
+        }
+        let mut forget = None;
+        for (i, share) in app.session.trusted_xref_shares.iter().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(share);
+                if ui.button("Forget").on_hover_text("Stop automatic access on future loads").clicked() { forget = Some(i); }
+            });
+        }
+        if let Some(i) = forget { app.session.trusted_xref_shares.remove(i); }
+    });
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn unc_xref_trust_survives_restart_and_ignores_invalid_entries() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let share = r"\\files\Çizimler";
+    app.load_prefs(&json!({"trustedXrefShares": [share, "*", r"\\.\pipe", r"\\files\other\extra"]}).to_string());
+    assert_eq!(app.session.trusted_xref_shares, vec![share.to_owned()]);
+    let mut other = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    other.load_prefs(&app.prefs_json());
+    assert_eq!(other.session.trusted_xref_shares, app.session.trusted_xref_shares);
 }

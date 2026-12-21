@@ -109,6 +109,8 @@ pub enum Origin {
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
     pub docs: Vec<DocState>,
+    /// Desktop-approved UNC shares for drawing references only. Never loaded from the drawing.
+    pub trusted_xref_shares: Vec<String>,
     pub active: usize,
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
@@ -244,6 +246,7 @@ impl Session {
         cmd::plotstyle_folder::read_once();
         Session {
             docs: Vec::new(),
+            trusted_xref_shares: Vec::new(),
             active: 0,
             doc_epoch: 0,
             settings: Settings::default(),

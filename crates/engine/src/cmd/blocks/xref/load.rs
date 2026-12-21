@@ -4,7 +4,7 @@
 //!
 //! A path is looked for as given (relative paths against the host drawing's folder), then by its
 //! file name in the host drawing's folder. A path stored in a drawing is followed only to this
-//! computer or the host drawing's network share ([`crate::doc_path`]); one that isn't followed and
+//! computer, the host drawing's share or an approved Xref share ([`crate::doc_path`]); one that isn't followed and
 //! has no file of its name beside the host leaves the xref unresolved. A referenced drawing's own
 //! attached xrefs load with it (overlays don't), at most [`MAX_BLOCK_DEPTH`] levels deep; a drawing that is already being
 //! loaded further up (a circular reference) is not loaded again. Every failure leaves the xref's
@@ -123,6 +123,7 @@ impl Outcome {
 
 /// What one load (with its nested xrefs) has used so far.
 struct Ctx {
+    shares: Vec<String>,
     /// The files being loaded, outermost first (a file already here is a circular reference).
     chain: Vec<PathBuf>,
     objects: usize,
@@ -210,10 +211,21 @@ fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, O
 /// The file a referenced drawing at `path` (saved in the drawing at `host`, or just `chosen` by
 /// the user) is loaded from.
 pub(crate) fn find(path: &str, host: Option<&Path>, chosen: bool) -> Result<PathBuf, Missing> {
+    // Also used by raster images. A printer, image or data link never inherits Xref trust.
+    find_xref(path, host, chosen, &[])
+}
+
+pub(super) fn find_xref(path: &str, host: Option<&Path>, chosen: bool, shares: &[String]) -> Result<PathBuf, Missing> {
     if path.trim().is_empty() {
         return Err(Missing::NotFound);
     }
-    let (files, refused) = candidates(path, host, chosen);
+    let (mut files, mut refused) = candidates(path, host, chosen);
+    if refused == Some(Refused::Network)
+        && let Some(approved) = doc_path::approved_xref(path, shares)
+    {
+        files.insert(0, approved);
+        refused = None;
+    }
     // Outside the automation roots a place isn't even looked at, so the answer can't tell whether a
     // file is there. A match found by ignoring case is checked again: it can be a link leading out.
     let allowed = |p: &PathBuf| crate::file_access::check_read(p).is_ok();
@@ -373,14 +385,14 @@ pub(crate) fn read_file(file: &Path) -> Result<(Drawing, Option<Stamp>, Vec<u8>)
 
 /// Load every xref of `d` that isn't unloaded from the paths saved in it; `host` is the drawing's
 /// own path.
-pub(crate) fn load_all(d: &mut Drawing, host: Option<&str>) -> Vec<Outcome> {
+pub(crate) fn load_all(d: &mut Drawing, host: Option<&str>, shares: &[String]) -> Vec<Outcome> {
     let names: Vec<String> = d
         .blocks
         .values()
         .filter(|b| b.xref_path.is_some() && b.xref_status != XrefStatus::Unloaded && !b.name.contains('|'))
         .map(|b| b.name.clone())
         .collect();
-    load_each(d, &names, host, false)
+    load_each_trusted(d, &names, host, false, shares)
 }
 
 /// Load (or reload) xref `name` of `d` from its file; `host` is the drawing's own path, and
@@ -392,7 +404,12 @@ pub(crate) fn load(d: &mut Drawing, name: &str, host: Option<&str>, chosen: bool
 
 /// [`load`] the xrefs `names` within one set of limits.
 pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool) -> Vec<Outcome> {
+    load_each_trusted(d, names, host, chosen, &[])
+}
+
+pub(super) fn load_each_trusted(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool, shares: &[String]) -> Vec<Outcome> {
     let mut cx = Ctx::new(host);
+    cx.shares = shares.to_vec();
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.
     let mut seen = std::collections::HashMap::new();
     names
@@ -415,7 +432,7 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
 impl Ctx {
     fn new(host: Option<&str>) -> Self {
         let host_file = host.map(Path::new).filter(|p| p.file_name().is_some());
-        Ctx { chain: host_file.map(canonical).into_iter().collect(), objects: 0, files: 0, bytes: 0, notes: Vec::new() }
+        Ctx { shares: Vec::new(), chain: host_file.map(canonical).into_iter().collect(), objects: 0, files: 0, bytes: 0, notes: Vec::new() }
     }
 }
 
@@ -467,7 +484,7 @@ fn fetch(
     if depth >= MAX_BLOCK_DEPTH {
         return Err(unresolved("xrefs are nested too deeply"));
     }
-    let file = find(path, host, chosen).map_err(|m| m.outcome(path))?;
+    let file = find_xref(path, host, chosen, &cx.shares).map_err(|m| m.outcome(path))?;
     let canon = canonical(&file);
     if cx.chain.contains(&canon) {
         return Err(unresolved("circular reference"));
@@ -768,7 +785,7 @@ mod tests {
 
         let mut d = Drawing::default();
         d.blocks.insert("SITE".into(), Arc::new(Block::new("SITE")));
-        let mut cx = Ctx { chain: Vec::new(), objects: 0, files: 0, bytes: 0, notes: Vec::new() };
+        let mut cx = Ctx { shares: Vec::new(), chain: Vec::new(), objects: 0, files: 0, bytes: 0, notes: Vec::new() };
         assert!(import(&mut d, "SITE", &x, &mut cx).is_ok());
 
         let got = d.blocks.get("SITE|*U2").and_then(|b| b.array.clone());

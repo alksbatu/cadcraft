@@ -834,6 +834,10 @@ impl CadApp {
             "quickcalc": self.quickcalc.prefs(),
             "nativeWorkspaces": self.ui.native_workspaces,
         });
+        #[cfg(windows)]
+        if !self.session.trusted_xref_shares.is_empty() {
+            prefs["trustedXrefShares"] = json!(self.session.trusted_xref_shares);
+        }
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
         }
@@ -858,6 +862,12 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        #[cfg(windows)]
+        if let Some(shares) = v["trustedXrefShares"].as_array() {
+            self.session.trusted_xref_shares = shares.iter().filter_map(Value::as_str).take(256)
+                .filter(|s| cadcraft_engine::doc_path::xref_share(&format!(r"{s}\check.dwg")).as_deref() == Some(*s))
+                .map(str::to_owned).collect();
+        }
         if let Some(prefs) = v.get("nativeWorkspaces") {
             native_workspaces::restore(self, prefs);
         }
@@ -1430,6 +1440,8 @@ impl CadApp {
         });
         if native_workspaces::EXPERIMENTAL_BUILD {
             native_workspaces::editor(self, ui.ctx());
+            #[cfg(windows)]
+            if has_doc { xrefs::network_prompt(self, ui.ctx()); }
         }
         if !has_doc {
             cmdline::start_page_escape(self, ui.ctx());
