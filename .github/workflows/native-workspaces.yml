@@ -1,4 +1,4 @@
-name: AKSCad V9 - Windows portable test
+name: AKSCad V10 - Windows portable test
 
 on:
   push:
@@ -30,6 +30,31 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Build and check Windows printing without sending a print job
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $compiler /nologo /target:exe /platform:x64 /optimize+ /out:AKSCadPrint.exe /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll tools/windows-print/AKSCadPrint.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\AKSCadPrint.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $raw = '{"op":"list"}' | .\AKSCadPrint.exe
+          if ($LASTEXITCODE -ne 0) { throw "Cannot enumerate Windows queues: $raw" }
+          $queues = $raw | ConvertFrom-Json
+          if ($null -eq $queues.names) { throw 'Printer response missing names' }
+          Write-Host "Windows printer enumeration passed ($($queues.names.Count) queues)"
+          if ($queues.names -contains 'Microsoft Print to PDF') {
+            foreach ($landscape in @($true, $false)) {
+              $req = @{op='sheet';printer='Microsoft Print to PDF';width=210;height=297;landscape=$landscape}
+              $reply = ($req | ConvertTo-Json -Compress) | .\AKSCadPrint.exe
+              if ($LASTEXITCODE -ne 0) { throw "Driver query failed: $reply" }
+              $sheet = $reply | ConvertFrom-Json
+              if (!$sheet.selected -or $sheet.papers.Count -lt 1 -or $sheet.margins.Count -ne 4) { throw 'Invalid driver paper data' }
+              Write-Host "Verified driver paper and margins (landscape=$landscape)"
+            }
+          }
+
       - name: Prepare Rust
         shell: pwsh
         run: |
@@ -46,6 +71,11 @@ jobs:
           cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib native_workspaces::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib managers::windows_print::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.95.0 test --locked --release -p cadcraft-ui-egui --lib managers::plot_dialog_tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build unsigned desktop executable
         shell: pwsh
         run: |
@@ -56,9 +86,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = 'dist/AKSCad-V9'
+          $out = 'dist/AKSCad-V10'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item target/release/cadcraft.exe "$out/AKSCad.exe"
+          Copy-Item AKSCadPrint.exe "$out/AKSCadPrint.exe"
           $info = (Get-Item "$out/AKSCad.exe").VersionInfo
           if ($info.ProductName -ne "AKSCad") { throw "Unexpected product name" }
           Write-Host "Product name verified: $($info.ProductName)"
@@ -70,12 +101,19 @@ jobs:
           Copy-Item LICENSE-MIT,LICENSE-APACHE,NOTICE,ATTRIBUTION.md,Cargo.lock -Destination $out
           if (Test-Path licenses) { Copy-Item licenses "$out/licenses" -Recurse }
           @"
-          AKSCad V9 - unsigned Windows x64 test build
+          AKSCad V10 - unsigned Windows x64 test build
           Based on CADCraft v0.22.1 by its original contributors.
           The AKSCad customizations are maintained separately from upstream.
           Source: https://github.com/alksbatu/cadcraft/tree/$env:CADCRAFT_BUILD_SHA
           Upstream: https://github.com/storytold/cadcraft
           Extract the entire ZIP to a separate writable folder and run AKSCad.exe.
+          Keep AKSCadPrint.exe next to AKSCad.exe. The helper uses the Windows .NET Framework.
+          Ctrl+P > Printer/plotter > Windows printers lists installed local and connected printers.
+          Choose paper, orientation, area and scale here. Preview first, then use Print... for driver properties and copies.
+          To change paper, printer or orientation, cancel the Windows dialog and set it in Plot first.
+          Direct printing sends a raster sheet up to 300 dpi. Select CADCraft PDF for vector output.
+          To keep preferences, close V9 and copy its CADCraftData directory into this new folder.
+          Ribbon > three dots > Display switches between Ribbon and Icons only. Panel widths and commands are retained.
           In Ribbon mode, open View > Workspace to switch layouts or change theme.
           Drag a ribbon panel's right edge to resize. Double-click to reset its width.
           All running object snap modes start enabled. To change them, use Drafting Settings.
@@ -92,13 +130,13 @@ jobs:
           Optional external font bundle is not included.
           See the included license and notice files for third-party source and attribution.
           "@ | Set-Content "$out/README-EXPERIMENT.txt" -Encoding utf8
-          Get-FileHash "$out/AKSCad.exe" -Algorithm SHA256 | Format-List | Out-String | Set-Content "$out/SHA256.txt"
+          Get-ChildItem "$out/*.exe" | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content "$out/SHA256.txt"
 
       - name: Upload downloadable Windows ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: AKSCad-V9-Windows-x64
-          path: dist/AKSCad-V9/
+          name: AKSCad-V10-Windows-x64
+          path: dist/AKSCad-V10/
           if-no-files-found: error
           compression-level: 6
           retention-days: 14
