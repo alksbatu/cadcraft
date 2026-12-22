@@ -392,22 +392,19 @@ pub(crate) fn load_all(d: &mut Drawing, host: Option<&str>, shares: &[String]) -
         .filter(|b| b.xref_path.is_some() && b.xref_status != XrefStatus::Unloaded && !b.name.contains('|'))
         .map(|b| b.name.clone())
         .collect();
-    load_each_trusted(d, &names, host, false, shares)
+    load_each(d, &names, host, false, shares)
 }
 
 /// Load (or reload) xref `name` of `d` from its file; `host` is the drawing's own path, and
 /// `chosen` says the xref's path was just given by the user (not read from a drawing). Returns the
 /// outcome, then notes about its nested xrefs.
 pub(crate) fn load(d: &mut Drawing, name: &str, host: Option<&str>, chosen: bool) -> Vec<Outcome> {
-    load_each(d, std::slice::from_ref(&name.to_string()), host, chosen)
+    load_each(d, std::slice::from_ref(&name.to_string()), host, chosen, &[])
 }
 
-/// [`load`] the xrefs `names` within one set of limits.
-pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool) -> Vec<Outcome> {
-    load_each_trusted(d, names, host, chosen, &[])
-}
-
-pub(super) fn load_each_trusted(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool, shares: &[String]) -> Vec<Outcome> {
+/// Load the named references and their nested drawings under one set of limits. `chosen`
+/// applies only to the outer paths. Nested references always use the stored-path policy.
+pub(super) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool, shares: &[String]) -> Vec<Outcome> {
     let mut cx = Ctx::new(host);
     cx.shares = shares.to_vec();
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.

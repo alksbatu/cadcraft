@@ -285,8 +285,30 @@ fn trust_and_reload(app: &mut CadApp, share: &str) {
 }
 
 #[cfg(windows)]
-pub(crate) fn network_prompt(app: &mut CadApp, ctx: &egui::Context) {
+fn pending_share(
+    block: &cadcraft_engine::doc::Block,
+    host: Option<&std::path::Path>,
+    trusted: &[String],
+    skipped: &[String],
+) -> Option<(String, String)> {
     use cadcraft_engine::doc_path::{self, Refused};
+    // A local file beside the host can satisfy the basename fallback and mark the
+    // reference Loaded. Its stored path still needs approval to load the intended file.
+    if block.name.contains('|') || block.xref_status == cadcraft_doc::XrefStatus::Unloaded {
+        return None;
+    }
+    let path = block.xref_path.as_deref()?;
+    let share = doc_path::xref_share(path)?;
+    if trusted.iter().chain(skipped).any(|s| s.eq_ignore_ascii_case(&share))
+        || doc_path::resolve(path, host) != Err(Refused::Network)
+    {
+        return None;
+    }
+    Some((share, path.to_owned()))
+}
+
+#[cfg(windows)]
+pub(crate) fn network_prompt(app: &mut CadApp, ctx: &egui::Context) {
     if app.ui.dialog.is_some() || app.session.prompting() || app.session.lisp_running() { return; }
     let Ok(st) = app.session.state() else { return };
     let uid = st.uid;
@@ -299,14 +321,7 @@ pub(crate) fn network_prompt(app: &mut CadApp, ctx: &egui::Context) {
         entry
     } else {
         let host = st.path.as_deref().map(std::path::Path::new);
-        let entry = st.doc.blocks.values().find_map(|b| {
-            if b.name.contains('|') || b.xref_status != cadcraft_doc::XrefStatus::Unresolved { return None; }
-            let path = b.xref_path.as_deref()?;
-            let share = doc_path::xref_share(path)?;
-            if app.session.trusted_xref_shares.iter().chain(&skipped).any(|s| s.eq_ignore_ascii_case(&share))
-                || doc_path::resolve(path, host) != Err(Refused::Network) { return None; }
-            Some((share, path.to_owned()))
-        });
+        let entry = st.doc.blocks.values().find_map(|b| pending_share(b, host, &app.session.trusted_xref_shares, &skipped));
         ctx.data_mut(|d| d.insert_temp(cache, (version, entry.clone())));
         entry
     };
@@ -372,4 +387,21 @@ fn unc_xref_trust_survives_restart_and_ignores_invalid_entries() {
     let mut other = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
     other.load_prefs(&app.prefs_json());
     assert_eq!(other.session.trusted_xref_shares, app.session.trusted_xref_shares);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn unc_xref_offers_saved_share_even_when_a_local_fallback_loaded() {
+    use cadcraft_engine::doc::{Block, XrefStatus};
+    let path = r"\\draft\team\titleblock.dwg";
+    let share = r"\\draft\team".to_owned();
+    let host = Some(std::path::Path::new(r"C:\project\host.dwg"));
+    let mut block = Block::new("titleblock");
+    block.xref_path = Some(path.to_owned());
+    block.xref_status = XrefStatus::Loaded;
+    assert_eq!(pending_share(&block, host, &[], &[]), Some((share.clone(), path.to_owned())));
+    assert!(pending_share(&block, host, std::slice::from_ref(&share), &[]).is_none());
+    assert!(pending_share(&block, host, &[], std::slice::from_ref(&share)).is_none());
+    block.xref_status = XrefStatus::Unloaded;
+    assert!(pending_share(&block, host, &[], &[]).is_none());
 }

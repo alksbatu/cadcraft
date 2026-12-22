@@ -171,8 +171,9 @@ fn attach(s: &mut Session, name: &str, path: &str, overlay: bool) -> Result<Stri
     let mut b = Block::new(name);
     b.xref_path = Some(path.to_string());
     b.xref_overlay = overlay;
-    d.blocks.insert(name.to_string(), Arc::new(b));
-    let out = load::load(&mut d, name, host.as_deref(), true);
+    let block_name = name.to_owned();
+    d.blocks.insert(block_name.clone(), Arc::new(b));
+    let out = load::load_each(&mut d, std::slice::from_ref(&block_name), host.as_deref(), true, &s.trusted_xref_shares);
     match out.first() {
         Some(o) if o.status == XrefStatus::Loaded => {}
         Some(o) => return Err(bad("xattach", format!("{path} can't be attached: {}", o.detail))),
@@ -307,7 +308,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         "reload" | "r" => {
             let names = named(s, "-xref", p)?;
             let shares = s.trusted_xref_shares.clone();
-            let out = load::load_each_trusted(s.doc_mut()?, &names, host.as_deref(), false, &shares);
+            let out = load::load_each(s.doc_mut()?, &names, host.as_deref(), false, &shares);
             echo_all(s, &out);
             Ok(
                 json!({ "xrefs": out.iter().filter(|o| !o.name.is_empty()).map(|o| json!({"name": o.name, "status": o.status.label(), "detail": o.detail})).collect::<Vec<_>>() }),
@@ -349,13 +350,14 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
             let path = str_param(p, "path").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("-xref", "`path` is required"))?.to_string();
             let names = named(s, "-xref", p)?;
             refuse_case_clash(s.doc()?, "-xref", &names, false)?;
+            let shares = s.trusted_xref_shares.clone();
             let d = s.doc_mut()?;
             for n in &names {
                 if let Some(b) = d.blocks.get_mut(n) {
                     Arc::make_mut(b).xref_path = Some(path.clone());
                 }
             }
-            let out = load::load_each(d, &names, host.as_deref(), true);
+            let out = load::load_each(d, &names, host.as_deref(), true, &shares);
             echo_all(s, &out);
             Ok(json!({ "xrefs": names, "path": path }))
         }
