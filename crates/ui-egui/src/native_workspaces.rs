@@ -747,6 +747,13 @@ mod tests {
                     a.ui(ui);
                 });
                 assert!(!out.shapes.is_empty());
+                if EXPERIMENTAL_BUILD {
+                    let ribbon = Tokens::ribbon();
+                    for color in [ribbon.chrome, ribbon.panel] {
+                        assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == color)),
+                            "missing ribbon colour on {tab} in {theme:?}");
+                    }
+                }
                 let base = Tokens::get().chrome;
                 assert_eq!(base.r(),base.g());
                 assert_eq!(base.r(),base.b());

@@ -172,9 +172,14 @@ fn outline_in(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, b: Bounds2) ->
     out
 }
 
+#[cfg(test)]
+std::thread_local! { pub(crate) static INSERT_HIT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// What the layout viewport that freezes the layers in `frozen` draws of the block reference `e`
 /// (none frozen: what the drawing shows), for hit testing at `tol`.
 fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> cadcraft_render::DisplayList {
+    #[cfg(test)]
+    INSERT_HIT_BUILDS.with(|n| n.set(n.get() + 1));
     cadcraft_render::build_entities_in_viewport(
         d,
         std::iter::once(e),
@@ -762,17 +767,60 @@ pub(crate) fn pick_scanning(
     budget: usize,
 ) -> Option<Handle> {
     let probe = Bounds2::new(p, p).expand(aperture);
+    let mut view = ViewportBounds::new(frozen);
+    topmost_matching(d, space, ix, probe.expand(aperture), sorted_max, budget, |e, known| {
+        pick_hit(d, e, known, &mut view, p, aperture, &probe)
+    })
+}
+
+fn pick_hit<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &mut ViewportBounds<'a>, p: Vec2, aperture: f64, probe: &Bounds2) -> bool {
+    selectable(d, e, view.frozen())
+        && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(probe))
+        && entity_distance_in(d, e, view, p, aperture / 4.0) <= aperture
+}
+
+/// The topmost hit the rollover preview can show. Defer excluded references until there is
+/// something behind them to obscure. A reference alone needs no geometry or text layout.
+pub fn pick_preview_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture: f64, filter: u8) -> Option<Handle> {
+    if filter == 0 {
+        return pick_in(d, space, frozen, p, aperture);
+    }
+    let ix = spatial::index(d, space);
+    let probe = Bounds2::new(p, p).expand(aperture);
     let query = probe.expand(aperture);
-    // One viewport's boxes serve every candidate, from whichever of the readings below asks.
-    let view = std::cell::RefCell::new(ViewportBounds::new(frozen));
-    let hit = |e: &Entity, known: Option<Bounds2>| {
-        let view = &mut *view.borrow_mut();
-        selectable(d, e, frozen)
-            && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
-            && entity_distance_in(d, e, view, p, aperture / 4.0) <= aperture
-    };
+    let mut view = ViewportBounds::new(frozen);
+    let mut deferred = Vec::new();
+    let handle = topmost_matching(d, space, &ix, query, PICK_SORTED_MAX, PICK_TOP_SCAN, |e, known| {
+        if matches!(e.kind, EntityKind::Insert(_)) && preview_filtered(d, e, filter) {
+            deferred.push((e.handle, known));
+            return false;
+        }
+        pick_hit(d, e, known, &mut view, p, aperture, &probe)
+    })?;
+    if preview_filtered(d, d.entity(handle)?, filter) {
+        return None;
+    }
+    for (h, known) in deferred {
+        if let Some(e) = d.entity(h)
+            && pick_hit(d, e, known, &mut view, p, aperture, &probe)
+        {
+            return None;
+        }
+    }
+    Some(handle)
+}
+
+fn topmost_matching(
+    d: &Drawing,
+    space: &Space,
+    ix: &Option<std::sync::Arc<SpatialIndex>>,
+    query: Bounds2,
+    sorted_max: usize,
+    budget: usize,
+    mut hit: impl FnMut(&Entity, Option<Bounds2>) -> bool,
+) -> Option<Handle> {
     // Candidates come topmost first: the first within the aperture is the one.
-    let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
+    let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32, hit: &mut dyn FnMut(&Entity, Option<Bounds2>) -> bool| {
         cands
             .into_iter()
             .rev()
@@ -783,7 +831,7 @@ pub(crate) fn pick_scanning(
     };
     if let Some(ix) = ix {
         match ix.query_at_most(&query, true, sorted_max) {
-            Some(Some(cands)) => return topmost(ix, cands, u32::MAX),
+            Some(Some(cands)) => return topmost(ix, cands, u32::MAX, &mut hit),
             // Many candidates: the drawing is shown small and the aperture covers much of it. The
             // topmost hit is usually near the top of the draw order: look there first, and sort
             // the tree's candidates only to test the ones below those already examined.
@@ -796,7 +844,7 @@ pub(crate) fn pick_scanning(
                     if floor == 0 {
                         return None;
                     }
-                    return topmost(ix, ix.query(&query, true)?, floor);
+                    return topmost(ix, ix.query(&query, true)?, floor, &mut hit);
                 }
             }
             None => {}

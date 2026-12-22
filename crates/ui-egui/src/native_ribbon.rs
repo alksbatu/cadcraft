@@ -281,7 +281,7 @@ fn apply_selector(app: &mut crate::CadApp, kind: SelectorKind, name: &str) {
 
 // Keep a generous keyboard/mouse target around a small, DPI-scaled open chevron.
 fn chevron(ui: &Ui, rect: Rect, up: bool, active: bool) {
-    let t = crate::theme::Tokens::get();
+    let t = crate::theme::Tokens::ribbon();
     let c = rect.center();
     let dy = if up { -1.65 } else { 1.65 };
     let stroke = egui::Stroke::new(1.35, if active { t.icon } else { t.text_dim });
@@ -725,7 +725,7 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
     cell.set_clip_rect(ui.clip_rect().intersect(rect));
     cell.add_enabled_ui(enabled, |ui| {
         let response = ui.interact(rect,ui.id().with("button"),Sense::click());
-        let t = crate::theme::Tokens::get();
+        let t = crate::theme::Tokens::ribbon();
         if response.hovered() {
             ui.painter().rect_filled(rect,3.0,t.control_hover);
         }
@@ -858,8 +858,8 @@ fn grip(ui: &mut Ui, p: &RibbonPanel, rect: Rect, vertical: bool) {
         .on_hover_cursor(egui::CursorIcon::Grab)
         .on_hover_text(format!("Drag {} to a window edge, the ribbon or a floating position", p.title));
     let color = if response.hovered() || response.dragged() {
-        crate::theme::Tokens::get().icon
-    } else { crate::theme::Tokens::get().text_dim };
+        crate::theme::Tokens::ribbon().icon
+    } else { crate::theme::Tokens::ribbon().text_dim };
     for i in -1..=1 {
         let offset = i as f32 * 4.0;
         let delta = if vertical { vec2(0.0, offset) } else { vec2(offset, 0.0) };
@@ -907,7 +907,7 @@ fn finish_drag(ctx: &egui::Context, r: &mut RibbonPrefs) {
         DropTarget::Float(_) => { preview = Rect::from_center_size(at, vec2(170.0, 56.0)); "Float panel" }
     };
     painter.rect_filled(preview, 2.0, egui::Color32::from_rgba_unmultiplied(200,200,200,65));
-    painter.rect_stroke(preview, 2.0, egui::Stroke::new(2.0, crate::theme::Tokens::get().icon_accent), egui::StrokeKind::Inside);
+    painter.rect_stroke(preview, 2.0, egui::Stroke::new(2.0, crate::theme::Tokens::ribbon().icon_accent), egui::StrokeKind::Inside);
     let tip = pos2(at.x.clamp(screen.left()+screen.width().min(170.0)*0.5,
         screen.right()-screen.width().min(170.0)*0.5), (at.y-22.0).max(screen.top()+18.0));
     painter.rect_filled(Rect::from_center_size(tip, vec2(154.0, 26.0)), 4.0, egui::Color32::from_rgb(45,45,45));
@@ -934,7 +934,7 @@ fn resize_edge(ui: &mut Ui, rect: Rect, saved: &mut Option<f32>, min: f32) {
         *saved = Some((rect.width()+response.drag_delta().x).round().clamp(min,4096.0));
         ui.ctx().request_repaint();
     }
-    let t = crate::theme::Tokens::get();
+    let t = crate::theme::Tokens::ribbon();
     let highlight = response.dragged() || response.hovered();
     let half = if highlight { handle.height()*0.46 } else { 8.0 };
     let y = handle.center().y;
@@ -944,7 +944,7 @@ fn resize_edge(ui: &mut Ui, rect: Rect, saved: &mut Option<f32>, min: f32) {
 
 fn workspace_panel(ui: &mut Ui, controls: &mut super::Controls, saved: &mut Option<f32>, ready: bool) {
     ui.push_id("aks-view-workspace", |ui| {
-        let t = crate::theme::Tokens::get();
+        let t = crate::theme::Tokens::ribbon();
         let width = saved.unwrap_or(374.0).clamp(348.0,4096.0);
         let (rect,_) = ui.allocate_exact_size(vec2(width,PANEL_HEIGHT),Sense::hover());
         let footer = rect.bottom()-FOOTER_HEIGHT;
@@ -1003,7 +1003,7 @@ fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], c
         let selector_width = width - body_width - 3.0*PADDING;
         let total_width = body_width + if kinds.is_empty() { 0.0 } else { selector_width + PADDING };
         let (rect,_) = ui.allocate_exact_size(vec2(width,PANEL_HEIGHT),Sense::hover());
-        let t = crate::theme::Tokens::get();
+        let t = crate::theme::Tokens::ribbon();
         let painter = ui.painter().clone();
         painter.rect_filled(rect,2.0,t.panel);
         painter.rect_stroke(rect,2.0,egui::Stroke::new(1.0,t.border),egui::StrokeKind::Inside);
@@ -1035,7 +1035,7 @@ fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], c
             let after = at.x > rect.center().x;
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("cc-ribbon-neighbor"), (p.id, after)));
             let x = if after { rect.right()-1.0 } else { rect.left()+1.0 };
-            painter.line_segment([pos2(x,rect.top()), pos2(x,rect.bottom())], egui::Stroke::new(3.0,crate::theme::Tokens::get().icon_accent));
+            painter.line_segment([pos2(x,rect.top()), pos2(x,rect.bottom())], egui::Stroke::new(3.0,crate::theme::Tokens::ribbon().icon_accent));
         }
         let menu_rect = Rect::from_min_max(pos2(rect.right()-25.0,footer_y+1.0),pos2(rect.right()-3.0,rect.bottom()-1.0));
         let mut menu = ui.new_child(egui::UiBuilder::new().id_salt("ribbon_panel_menu").max_rect(menu_rect).layout(egui::Layout::top_down(egui::Align::Center)));
@@ -1122,6 +1122,14 @@ fn ribbon_body(ui: &mut Ui, controls: &mut super::Controls, prefs: &mut RibbonPr
     }
 }
 
+fn ribbon_visuals(ui: &mut Ui) {
+    let t = crate::theme::Tokens::ribbon();
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(t.text);
+    v.selection.bg_fill = t.tab_active;
+    v.widgets.hovered.weak_bg_fill = t.control_hover;
+}
+
 fn dock(place: Place, id: &str, size: f32) -> egui::Panel {
     let id = egui::Id::new(id);
     match place {
@@ -1129,7 +1137,7 @@ fn dock(place: Place, id: &str, size: f32) -> egui::Panel {
         Place::Left => egui::Panel::left(id),
         Place::Right => egui::Panel::right(id),
         _ => egui::Panel::top(id),
-    }.exact_size(size).resizable(false).frame(egui::Frame::NONE.fill(crate::theme::Tokens::get().chrome))
+    }.exact_size(size).resizable(false).frame(egui::Frame::NONE.fill(crate::theme::Tokens::ribbon().chrome))
 }
 
 const SIDE_WIDTH: f32 = 38.0;
@@ -1235,6 +1243,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     if Place::EDGES.contains(&place) {
         let size = if place != Place::Top { SIDE_WIDTH } else if ribbon.collapsed { 30.0 } else if ribbon.icons_only { 68.0 } else { 144.0 };
         dock(place, "cc_editable_ribbon", size).show(ui, |ui| {
+            ribbon_visuals(ui);
             if place == Place::Top {
                 let bounds = ui.max_rect();
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("cc-ribbon-top"), bounds));
@@ -1248,6 +1257,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
         if !ribbon.tabs.iter().any(|t| t.panels.iter().any(|p| p.place == place)) { continue; }
         let id = format!("cc_ribbon_detached_{place:?}");
         dock(place, &id, if place == Place::Top { 124.0 } else { SIDE_WIDTH }).show(ui, |ui| {
+            ribbon_visuals(ui);
             if place.vertical() {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.vertical_centered(|ui| {
@@ -1287,8 +1297,9 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
     let mut clicked = None;
     if ribbon.place == Place::Floating {
         let mut open = true;
-        egui::Window::new("Ribbon").id(egui::Id::new("cc_floating_ribbon"))
+        egui::Window::new("Ribbon").frame(egui::Frame::window(&ctx.global_style()).fill(crate::theme::Tokens::ribbon().chrome)).id(egui::Id::new("cc_floating_ribbon"))
             .open(&mut open).default_width(840.0).resizable(true).show(ctx, |ui| {
+                ribbon_visuals(ui);
                 ribbon_body(ui,&mut controls,ribbon,shared,choices,ready,false,&mut clicked,&mut changed);
             });
         if !open { ribbon.place = Place::Top; }
@@ -1296,12 +1307,13 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
     for p in ribbon.tabs.iter_mut().flat_map(|t| &mut t.panels).filter(|p| p.place == Place::Floating) {
         let mut open = true;
         let key = egui::Id::new(("cc-float-origin",p.id));
-        let mut window = egui::Window::new(p.title.clone()).id(egui::Id::new(("cc_floating_ribbon_panel",p.id)));
+        let mut window = egui::Window::new(p.title.clone()).frame(egui::Frame::window(&ctx.global_style()).fill(crate::theme::Tokens::ribbon().chrome)).id(egui::Id::new(("cc_floating_ribbon_panel",p.id)));
         if let Some(pos) = ctx.data_mut(|d| d.get_temp::<egui::Pos2>(key)) {
             ctx.data_mut(|d| d.remove::<egui::Pos2>(key));
             window = window.current_pos(pos);
         }
         window.open(&mut open).resizable(true).show(ctx, |ui| {
+                ribbon_visuals(ui);
                 egui::ScrollArea::both().show(ui, |ui| panel(ui,Fit::default(),p,shared,choices,ready,&mut clicked,&mut changed));
             });
         if !open { p.place = Place::Ribbon; }

@@ -694,6 +694,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unc_xref_hover_defers_geometry_and_preserves_draw_order() {
+        use cadcraft_doc::{Common, Handle, Space};
+        use cadcraft_geom::{Vec2, Vec3};
+        use crate::select::{INSERT_HIT_BUILDS, pick, pick_preview_in};
+
+        let mut d = Drawing::new_metric();
+        let line = |x: f64, y: f64| EntityKind::Line(cadcraft_doc::Line {
+            a: Vec3::new(x, y, 0.0), b: Vec3::new(x + 100.0, y, 0.0),
+        });
+        let host = d.add(&Space::Model, Common::default(), line(0.0, 0.0)).unwrap();
+        let mut block = cadcraft_doc::Block::new("network-plan");
+        block.xref_path = Some(r"\\server\share\plan.dwg".into());
+        block.xref_status = XrefStatus::Loaded;
+        for row in 0..10_000 {
+            block.entities.push(Entity::new(Handle(100 + row), line(50.0, row as f64)));
+        }
+        d.blocks.insert("network-plan".into(), std::sync::Arc::new(block));
+        let insert = cadcraft_doc::Insert { block: "network-plan".into(), ..Default::default() };
+        let reference = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+        let preview = |x, y, filter| pick_preview_in(&d, &Space::Model, &[], Vec2::new(x, y), 0.05, filter);
+        INSERT_HIT_BUILDS.with(|n| n.set(0));
+        for y in 1..=120 {
+            assert_eq!(preview(75.0, y as f64, 3), None);
+        }
+        assert_eq!(INSERT_HIT_BUILDS.with(|n| n.get()), 0);
+        assert_eq!(preview(75.0, 0.0, 3), None, "the reference covers the host line");
+        assert_eq!(preview(25.0, 0.0, 3), Some(host), "the host line is visible here");
+        assert_eq!(preview(75.0, 0.0, 0), Some(reference), "xref preview enabled");
+        assert_eq!(pick(&d, &Space::Model, Vec2::new(75.0, 1.0), 0.05), Some(reference));
+    }
+
+    #[test]
     fn paths_resolve_against_the_host_folder_then_by_name() {
         let dir = std::env::temp_dir().join("proj").join("plans");
         let host = dir.join("host.dxf");
