@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{CommandButton, Picture, Tool, LAYERS, MANAGE, VIEW};
 use crate::icons::{self, Icon};
 
+#[path = "ribbon_property_lists.rs"]
+mod property_lists;
+
 const MAX_TABS: usize = 12;
 const MAX_PANELS: usize = 10;
 const MAX_TOOLS: usize = 48;
@@ -184,11 +187,12 @@ impl Family {
 
 /// Live drawing controls use the same command handlers as the Properties palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SelectorKind { Layer, Linetype, Text, Dimension, Leader, Table }
+enum SelectorKind { Layer, Linetype, Color, Weight, Text, Dimension, Leader, Table }
 impl SelectorKind {
     fn for_family(family: Family) -> &'static [Self] {
         match family {
             Family::Layers => &[Self::Layer, Self::Linetype],
+            Family::Properties => &[Self::Color, Self::Weight],
             Family::Annotation => &[Self::Text, Self::Dimension],
             Family::Text => &[Self::Text],
             Family::Dimension => &[Self::Dimension],
@@ -200,6 +204,8 @@ impl SelectorKind {
     fn label(self) -> &'static str {
         match self {
             Self::Layer => "Current layer",
+            Self::Color => "Color",
+            Self::Weight => "Lineweight",
             Self::Linetype => "Current linetype",
             Self::Text => "Text style",
             Self::Dimension => "Dimension style",
@@ -210,6 +216,8 @@ impl SelectorKind {
     fn variable(self) -> (&'static str, &'static str) {
         match self {
             Self::Layer => ("CLAYER","0"),
+            Self::Color => ("CECOLOR","ByLayer"),
+            Self::Weight => ("CELWEIGHT","ByLayer"),
             Self::Linetype => ("CELTYPE","ByLayer"),
             Self::Text => ("TEXTSTYLE","Standard"),
             Self::Dimension => ("DIMSTYLE","Standard"),
@@ -220,6 +228,12 @@ impl SelectorKind {
     fn command(self, name: &str) -> (&'static str, serde_json::Value) {
         use serde_json::json;
         match self {
+            Self::Color => ("color",json!({"color":name})),
+            Self::Weight => {
+                let value = name.strip_suffix(" mm").and_then(|s| s.parse::<f64>().ok())
+                    .map_or_else(|| json!(name), |mm| json!(mm));
+                ("lweight",json!({"lineweight":value}))
+            }
             Self::Layer => ("layer.current",json!({"name":name})),
             Self::Linetype => ("linetype",json!({"current":name})),
             Self::Text => ("style.current",json!({"name":name})),
@@ -242,12 +256,16 @@ fn drawing_choices(session: &cadcraft_engine::Session, start_tab: bool) -> Drawi
 
 impl SelectorKind {
     fn current(self, d: &cadcraft_doc::Drawing) -> String {
+        if self == Self::Color { return property_lists::current_color(d).name(); }
+        if self == Self::Weight { return cadcraft_doc::Lineweight::from_dxf(d.header.i64("CELWEIGHT", -1) as i16).name(); }
         let (var, fallback) = self.variable();
         d.header.str(var, fallback)
     }
 
     fn names(self, d: &cadcraft_doc::Drawing) -> Box<dyn Iterator<Item = &str> + '_> {
         match self {
+            Self::Color => Box::new(["ByLayer","ByBlock","Red","Yellow","Green","Cyan","Blue","Magenta","White"].into_iter()),
+            Self::Weight => Box::new(property_lists::WEIGHTS.iter().map(String::as_str)),
             Self::Layer => Box::new(d.layers.iter().map(|s| s.name.as_str())),
             Self::Linetype => Box::new(["ByLayer", "ByBlock"].into_iter()
                 .chain(d.linetypes.iter().map(|s| s.name.as_str()))),
@@ -261,18 +279,46 @@ impl SelectorKind {
     // Only build a sorted list while the corresponding popup is open.
     fn sorted_names(self, d: &cadcraft_doc::Drawing) -> Vec<&str> {
         let mut names: Vec<_> = self.names(d).collect();
-        names.sort_by_cached_key(|s| s.to_ascii_lowercase());
+        if matches!(self, Self::Color | Self::Weight) { return names; }
+        names.sort_by_cached_key(|s| {
+            let rank = if self == Self::Linetype {
+                if s.eq_ignore_ascii_case("ByLayer") { 0 }
+                else if s.eq_ignore_ascii_case("ByBlock") { 1 }
+                else if s.eq_ignore_ascii_case("Continuous") { 2 }
+                else if s.contains("$0$") || s.contains('|') { 4 }
+                else { 3 }
+            } else { 0 };
+            (rank, s.to_lowercase())
+        });
         names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         names
     }
 }
 
-type SelectorChange = (SelectorKind,String);
+enum SelectorChange {
+    Set(SelectorKind, String),
+    ManageLinetypes,
+    LayerState(String, &'static str, bool),
+}
+
+impl SelectorChange {
+    fn apply(self, app: &mut crate::CadApp) {
+        if !super::can_start(app) { return; }
+        match self {
+            Self::Set(kind, name) => apply_selector(app, kind, &name),
+            Self::ManageLinetypes => app.ui.dialog = Some("linetype".into()),
+            Self::LayerState(name, key, value) => {
+                let _ = app.run("layer.set", serde_json::json!({"name":name, (key):value}));
+            }
+        }
+    }
+}
 
 fn apply_selector(app: &mut crate::CadApp, kind: SelectorKind, name: &str) {
     if !super::can_start(app) { return; }
     let Ok(d) = app.session.doc() else { return };
-    if kind.current(d).eq_ignore_ascii_case(name) || !kind.names(d).any(|n| n == name) {
+    let valid = if kind == SelectorKind::Color { cadcraft_color::Color::parse(name).is_some() } else { kind.names(d).any(|n| n == name) };
+    if kind.current(d).eq_ignore_ascii_case(name) || !valid {
         return;
     }
     let (command,params) = kind.command(name);
@@ -309,26 +355,24 @@ fn selector_column(ui: &mut Ui, rect: Rect, kinds: &[SelectorKind], choices: Dra
         cell.spacing_mut().item_spacing.y = 0.0;
         cell.small(kind.label());
         let current = choices.map(|d| kind.current(d)).unwrap_or_else(|| "No drawing".to_owned());
-        let limit = ((row.width() - 32.0) / 7.0).max(6.0) as usize;
-        let short = if current.chars().count() > limit {
-            format!("{}…",current.chars().take(limit - 1).collect::<String>())
-        } else { current.to_owned() };
-        cell.add_enabled_ui(ready && choices.is_some_and(|d| kind.names(d).next().is_some()), |ui| {
+        cell.add_enabled_ui(ready && choices.is_some(), |ui| {
+            let visual = property_lists::has_sample(kind) && choices.is_some();
             let combo = egui::ComboBox::from_id_salt("current")
                 .width((row.width()-4.0).max(20.0))
-                .selected_text(short)
+                .selected_text(if visual { "" } else { &current })
+                .truncate()
                 .icon(|ui, rect, _, open| chevron(ui, rect, open, open))
                 .show_ui(ui, |ui| {
-                    // A project may contain hundreds of named layers and styles.
                     if let Some(d) = choices {
-                        for name in kind.sorted_names(d) {
-                            if ui.selectable_label(name.eq_ignore_ascii_case(&current), name).clicked() {
-                                *changed = Some((kind, name.to_owned()));
-                                ui.close();
-                            }
-                        }
+                        property_lists::menu(ui, kind, d, &current, changed);
                     }
                 });
+            if let Some(d) = choices.filter(|_| visual) {
+                let mut inner = combo.response.rect.shrink2(vec2(4.0, 0.0));
+                inner.max.x -= 16.0;
+                property_lists::paint_choice(ui, inner, kind, d, &current);
+                icons::describe_control(ui, &combo.response, &format!("{} · {current}", kind.label()), None, false);
+            }
             combo.response.on_hover_text(current);
         });
     }
@@ -1160,12 +1204,7 @@ fn side_panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choice
                     ui.menu_button(format!("{} · {}", kind.label(), current), |ui| {
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                             ui.add_enabled_ui(ready, |ui| {
-                                for name in kind.sorted_names(d) {
-                                    if ui.selectable_label(name.eq_ignore_ascii_case(&current), name).clicked() {
-                                        *changed = Some((kind, name.to_owned()));
-                                        ui.close();
-                                    }
-                                }
+                                property_lists::menu(ui, kind, d, &current, changed);
                             });
                         });
                     });
@@ -1282,7 +1321,7 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
         });
     }
     controls.commit(app);
-    if let Some((kind,name)) = changed { apply_selector(app,kind,&name); }
+    if let Some(change) = changed { change.apply(app); }
     else if let Some(command) = clicked { super::activate(app, &command); }
 }
 
@@ -1320,7 +1359,7 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
     }
     finish_drag(ctx, ribbon);
     controls.commit(app);
-    if let Some((kind,name)) = changed { apply_selector(app,kind,&name); }
+    if let Some(change) = changed { change.apply(app); }
     else if let Some(command) = clicked { super::activate(app, &command); }
 }
 
