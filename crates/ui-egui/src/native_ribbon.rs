@@ -245,6 +245,7 @@ impl SelectorKind {
 }
 
 const SELECTOR_WIDTH: f32 = 182.0;
+const MIN_SELECTOR_WIDTH: f32 = 106.0;
 
 // Borrow only the active document for this UI pass. A Start tab may hide
 // an open drawing. Never retain document data in workspace preferences.
@@ -801,6 +802,7 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
 #[derive(Clone, Copy, Default)]
 struct Fit {
     compact: bool,
+    selector_reduction: f32,
     spare: f32,
 }
 
@@ -811,7 +813,7 @@ fn panel_kinds(p: &RibbonPanel) -> &'static [SelectorKind] {
 }
 
 impl Fit {
-    fn selector_width(self) -> f32 { if self.compact { 142.0 } else { SELECTOR_WIDTH } }
+    fn selector_width(self) -> f32 { if self.compact { 142.0 } else { SELECTOR_WIDTH - self.selector_reduction } }
     fn width(self, body: f32, selectors: bool) -> f32 {
         let extra = if selectors { self.selector_width() + PADDING } else { 0.0 };
         (body + extra + 2.0 * PADDING).max(if self.compact { 88.0 } else { 104.0 }) + self.spare
@@ -827,6 +829,7 @@ fn fit_tab(tab: &RibbonTab, shared: usize, available: f32) -> Fit {
         let mut used = 0.0;
         let mut count = 0;
         let mut automatic = 0;
+        let mut automatic_selectors = 0;
         for p in tab.panels.iter().filter(|p| p.place == Place::Ribbon) {
             let body = if p.shared_tools {
                 layout_slots((0..shared).map(|_| false)).1
@@ -841,8 +844,18 @@ fn fit_tab(tab: &RibbonTab, shared: usize, available: f32) -> Fit {
             } else {
                 used += fit.width(body, selectors);
                 automatic += 1;
+                if selectors { automatic_selectors += 1; }
             }
             count += 1;
+        }
+        // Shorten automatic selector fields before shrinking the command icons. The
+        // popup retains its own width and manually resized panels keep their dimensions.
+        if !compact && used > available && automatic_selectors > 0 {
+            let reduction = ((used - available) / automatic_selectors as f32).ceil();
+            if reduction <= SELECTOR_WIDTH - MIN_SELECTOR_WIDTH {
+                fit.selector_reduction = reduction;
+                used -= reduction * automatic_selectors as f32;
+            }
         }
         if used <= available {
             if count >= 4 && automatic > 0 { fit.spare = ((available - used) / automatic as f32).floor().min(68.0); }
@@ -959,7 +972,7 @@ fn finish_drag(ctx: &egui::Context, r: &mut RibbonPrefs) {
 }
 
 fn min_width(small: f32, selectors: bool) -> f32 {
-    (small + 2.0*PADDING + if selectors { 106.0 + PADDING } else { 0.0 }).max(80.0)
+    (small + 2.0*PADDING + if selectors { MIN_SELECTOR_WIDTH + PADDING } else { 0.0 }).max(80.0)
 }
 
 fn bounded_width(width: f32, small: f32, selectors: bool) -> f32 {
