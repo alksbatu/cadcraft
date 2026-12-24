@@ -771,15 +771,18 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
     cell.add_enabled_ui(enabled, |ui| {
         let response = ui.interact(rect,ui.id().with("button"),Sense::click());
         let t = crate::theme::Tokens::ribbon();
-        if response.hovered() {
-            ui.painter().rect_filled(rect,3.0,t.control_hover);
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(rect.shrink(1.0), 4.0, t.control_hover);
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(rect.shrink(1.0), 4.0, egui::Stroke::new(1.25, t.icon_accent), egui::StrokeKind::Inside);
         }
         let icon_rect = if tool.large {
-            Rect::from_center_size(pos2(rect.center().x,rect.top()+22.0),vec2(38.0,38.0))
+            Rect::from_center_size(pos2(rect.center().x,rect.top()+22.0),vec2(35.0,35.0))
         } else {
             Rect::from_center_size(rect.center(),vec2(22.0,22.0))
         };
-        icons::paint(ui.painter(),icon_rect,tool.icon(),!enabled);
+        icons::paint_with_tokens(ui.painter(), icon_rect, tool.icon(), !enabled, t);
         if tool.large {
             let label_rect = Rect::from_min_max(pos2(rect.left()+2.0,rect.top()+47.0),pos2(rect.right()-2.0,rect.bottom()-3.0));
             let color = if enabled { t.text } else { t.text_faint };
@@ -999,15 +1002,22 @@ fn resize_edge(ui: &mut Ui, rect: Rect, saved: &mut Option<f32>, min: f32) {
         egui::Stroke::new(2.0,if highlight {t.text} else {t.control_hover}));
 }
 
+fn panel_surface(painter: &egui::Painter, rect: Rect, footer: f32, t: crate::theme::Tokens) {
+    // An inset caption rule divides the controls without boxing in each group.
+    painter.rect_filled(rect, 5.0, t.panel);
+    painter.line_segment(
+        [pos2(rect.left() + PADDING, footer), pos2(rect.right() - PADDING, footer)],
+        egui::Stroke::new(1.0, t.chrome),
+    );
+}
+
 fn workspace_panel(ui: &mut Ui, controls: &mut super::Controls, saved: &mut Option<f32>, ready: bool) {
     ui.push_id("aks-view-workspace", |ui| {
         let t = crate::theme::Tokens::ribbon();
         let width = saved.unwrap_or(374.0).clamp(348.0,4096.0);
         let (rect,_) = ui.allocate_exact_size(vec2(width,PANEL_HEIGHT),Sense::hover());
         let footer = rect.bottom()-FOOTER_HEIGHT;
-        ui.painter().rect_filled(rect,2.0,t.panel);
-        ui.painter().rect_stroke(rect,2.0,egui::Stroke::new(1.0,t.border),egui::StrokeKind::Inside);
-        ui.painter().line_segment([pos2(rect.left(),footer),pos2(rect.right(),footer)],egui::Stroke::new(1.0,t.border));
+        panel_surface(ui.painter(), rect, footer, t);
         fitted_text(ui.painter(),Rect::from_min_max(pos2(rect.left(),footer),rect.max),"Workspace",t.text_dim);
         let step = (width-14.0)/3.0;
         for i in 0..3 {
@@ -1062,10 +1072,8 @@ fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], c
         let (rect,_) = ui.allocate_exact_size(vec2(width,PANEL_HEIGHT),Sense::hover());
         let t = crate::theme::Tokens::ribbon();
         let painter = ui.painter().clone();
-        painter.rect_filled(rect,2.0,t.panel);
-        painter.rect_stroke(rect,2.0,egui::Stroke::new(1.0,t.border),egui::StrokeKind::Inside);
         let footer_y = rect.bottom()-FOOTER_HEIGHT;
-        painter.line_segment([pos2(rect.left(),footer_y),pos2(rect.right(),footer_y)],egui::Stroke::new(1.0,t.border));
+        panel_surface(&painter, rect, footer_y, t);
         let origin = vec2(rect.center().x - total_width * 0.5, rect.top() + PADDING);
         for (index,(slot,tool)) in slots.into_iter().zip(&tools).enumerate() {
             ribbon_tool_at(ui,slot.translate(origin),index,tool,ready,clicked);
@@ -1140,7 +1148,15 @@ fn ribbon_body(ui: &mut Ui, controls: &mut super::Controls, prefs: &mut RibbonPr
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             egui::ScrollArea::horizontal().id_salt("ribbon_tabs").show(ui, |ui| {
                 for tab in &prefs.tabs {
-                    let response = ui.selectable_label(prefs.active == tab.id, &tab.title);
+                    let active = prefs.active == tab.id;
+                    let response = ui.selectable_label(active, &tab.title);
+                    if active {
+                        let bounds = response.rect.shrink2(vec2(4.0, 1.0));
+                        ui.painter().line_segment(
+                            [bounds.left_bottom(), bounds.right_bottom()],
+                            egui::Stroke::new(2.0, crate::theme::Tokens::ribbon().icon_accent),
+                        );
+                    }
                     if response.clicked() || response.double_clicked() { prefs.active = tab.id; }
                     if response.double_clicked() { prefs.collapsed = !prefs.collapsed; }
                 }

@@ -171,6 +171,7 @@ struct Pen<'a> {
     pt: Color32,
     positive: Color32,
     remove: Color32,
+    surface: Color32,
 }
 
 impl Pen<'_> {
@@ -250,17 +251,21 @@ impl Pen<'_> {
 
 /// Paint `icon` into `rect` (square), with `dim` for disabled.
 pub fn paint(p: &Painter, rect: Rect, icon: Icon, dim: bool) {
-    let t = Tokens::get();
+    paint_with_tokens(p, rect, icon, dim, Tokens::get());
+}
+
+pub(crate) fn paint_with_tokens(p: &Painter, rect: Rect, icon: Icon, dim: bool, t: Tokens) {
     let alpha = |c: Color32| if dim { c.gamma_multiply(0.4) } else { c };
     let pen = Pen {
         p,
         r: rect,
-        w: (rect.width() / 14.5).clamp(1.15, 1.85),
+        w: (rect.width() / 16.0).clamp(1.15, 2.0),
         base: alpha(t.icon),
         acc: alpha(t.icon_accent),
         pt: alpha(t.icon_point),
         positive: alpha(t.icon_positive),
         remove: alpha(t.icon_remove),
+        surface: t.panel,
     };
     let (b, a) = (pen.base, pen.acc);
     if paint_workspace(&pen, icon) { return; }
@@ -379,7 +384,7 @@ fn paint_file_view(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool)
                 // A large pencil across the lower-right corner: body, ferrule line and a filled tip.
                 pen.p.add(egui::Shape::convex_polygon(
                     [(12.6, 19.4), (20.6, 11.4), (23.6, 14.4), (15.6, 22.4)].iter().map(|(x, y)| pen.at(*x, *y)).collect(),
-                    Tokens::get().panel,
+                    pen.surface,
                     Stroke::NONE,
                 ));
                 pen.poly(&[(12.6, 19.4), (20.6, 11.4), (23.6, 14.4), (15.6, 22.4)], true, pen.pt);
@@ -530,21 +535,22 @@ fn paint_draw_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool
             pen.text(12.0, 12.5, "?", 12.0, a);
         }
         Line => {
-            pen.la(4.0, 20.0, 20.0, 4.0);
-            pen.dot(4.0, 20.0);
-            pen.dot(20.0, 4.0);
+            pen.la(4.5, 18.5, 19.5, 5.5);
+            for (x, y) in [(4.5, 18.5), (19.5, 5.5)] {
+                pen.fill_rect(x - 1.6, y - 1.6, 3.2, 3.2, pen.pt);
+            }
         }
         Polyline => {
-            pen.poly(&[(3.0, 19.0), (8.0, 8.0), (14.0, 15.0)], false, a);
-            pen.arc(17.0, 11.0, 5.0, 220.0, 360.0 + 20.0, a);
-            pen.dot(3.0, 19.0);
-            pen.dot(8.0, 8.0);
-            pen.dot(14.0, 15.0);
+            let vertices = [(3.5, 18.0), (8.5, 6.0), (15.5, 15.0), (21.0, 8.0)];
+            pen.poly(&vertices, false, a);
+            for (x, y) in vertices {
+                pen.fill_rect(x - 1.4, y - 1.4, 2.8, 2.8, pen.pt);
+            }
         }
         Circle => {
-            pen.c(12.0, 12.0, 8.0, a);
-            pen.l(12.0, 12.0, 18.0, 6.5);
-            pen.dot(12.0, 12.0);
+            pen.c(12.0, 12.0, 8.5, a);
+            pen.l(9.5, 12.0, 14.5, 12.0);
+            pen.l(12.0, 9.5, 12.0, 14.5);
         }
         Arc => {
             pen.arc(12.0, 16.0, 9.0, 10.0, 170.0, a);
@@ -610,11 +616,13 @@ fn paint_draw_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool
             }
         }
         Hatch => {
-            pen.rect(3.0, 3.0, 18.0, 18.0, b);
-            for k in 0..5 {
-                let o = k as f32 * 4.5;
-                pen.la((3.0 + o).min(21.0), 21.0, 21.0, (21.0 - (18.0 - o)).max(3.0));
-                pen.la(3.0, 21.0 - o, (3.0 + o).min(21.0), 21.0 - o - o.min(18.0) + o);
+            pen.rect(3.5, 4.0, 17.0, 16.0, b);
+            for (start, end) in [
+                ((4.0, 12.0), (11.5, 4.5)),
+                ((4.5, 19.5), (19.5, 4.5)),
+                ((12.5, 19.5), (20.0, 12.0)),
+            ] {
+                pen.la(start.0, start.1, end.0, end.1);
             }
         }
         Gradient => {
@@ -636,7 +644,7 @@ fn paint_draw_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool
         }
         Wipeout => {
             pen.rect(3.0, 3.0, 13.0, 13.0, b);
-            pen.fill_rect(8.0, 8.0, 13.0, 13.0, Tokens::get().chrome);
+            pen.fill_rect(8.0, 8.0, 13.0, 13.0, pen.surface);
             pen.rect(8.0, 8.0, 13.0, 13.0, a);
         }
         Table => {
@@ -663,16 +671,21 @@ fn paint_edit_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
     use Icon::*;
     match icon {
         Move => {
-            pen.l(12.0, 6.0, 12.0, 18.0);
-            pen.l(6.0, 12.0, 18.0, 12.0);
-            pen.big_arrow(12.0, 1.5, 0.0, -1.0, 5.5, 3.3, a);
-            pen.big_arrow(12.0, 22.5, 0.0, 1.0, 5.5, 3.3, a);
-            pen.big_arrow(1.5, 12.0, -1.0, 0.0, 5.5, 3.3, a);
-            pen.big_arrow(22.5, 12.0, 1.0, 0.0, 5.5, 3.3, a);
+            pen.la(3.0, 12.0, 21.0, 12.0);
+            pen.la(12.0, 3.0, 12.0, 21.0);
+            for head in [
+                [(6.0, 9.0), (3.0, 12.0), (6.0, 15.0)],
+                [(18.0, 9.0), (21.0, 12.0), (18.0, 15.0)],
+                [(9.0, 6.0), (12.0, 3.0), (15.0, 6.0)],
+                [(9.0, 18.0), (12.0, 21.0), (15.0, 18.0)],
+            ] {
+                pen.poly(&head, false, a);
+            }
         }
         Copy => {
-            pen.rect(3.0, 3.0, 11.0, 13.0, b);
-            pen.rect(10.0, 8.0, 11.0, 13.0, a);
+            // Two congruent profiles. The hidden edges stop at the foreground copy.
+            pen.poly(&[(7.5, 15.0), (3.0, 15.0), (3.0, 4.0), (12.0, 4.0), (16.0, 8.0)], false, b);
+            pen.poly(&[(9.0, 21.0), (9.0, 10.0), (18.0, 10.0), (22.0, 14.0), (22.0, 21.0)], true, a);
         }
         Rotate => {
             // Most of a circle, counter-clockwise, ending in an arrowhead along it.
@@ -705,22 +718,17 @@ fn paint_edit_tools(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
             pen.la(4.0, 18.0, 4.0, 22.0);
         }
         Trim => {
-            // Scissors cutting a line in two: the line's halves apart under the blades.
-            pen.l(1.5, 20.0, 9.0, 20.0);
-            pen.l(15.0, 20.0, 22.5, 20.0);
-            pen.c(7.5, 4.5, 3.0, pen.remove);
-            pen.c(16.5, 4.5, 3.0, pen.remove);
-            pen.poly(&[(9.3, 6.9), (14.6, 18.5)], false, b);
-            pen.poly(&[(14.7, 6.9), (9.4, 18.5)], false, b);
-            pen.tri([(14.6, 18.5), (13.0, 13.5), (11.8, 14.6)], b);
-            pen.tri([(9.4, 18.5), (11.0, 13.5), (12.2, 14.6)], b);
-            pen.fill_c(12.0, 12.6, 1.3, pen.remove);
+            // A solid edge terminates at the cutter. Two detached dashes show the offcut.
+            pen.l(4.0, 20.0, 18.0, 4.0);
+            pen.la(2.5, 10.0, 12.5, 10.0);
+            pen.line(15.5, 10.0, 17.5, 10.0, pen.remove);
+            pen.line(20.0, 10.0, 22.0, 10.0, pen.remove);
         }
         Extend => {
-            pen.l(21.0, 2.0, 21.0, 22.0);
-            pen.l(2.0, 12.0, 9.0, 12.0);
-            pen.la(9.0, 12.0, 14.0, 12.0);
-            pen.big_arrow(20.5, 12.0, 1.0, 0.0, 7.0, 4.0, a);
+            pen.l(20.0, 3.0, 20.0, 21.0);
+            pen.l(2.0, 13.0, 8.0, 13.0);
+            pen.la(9.5, 13.0, 18.0, 13.0);
+            pen.poly(&[(14.0, 9.0), (18.0, 13.0), (14.0, 17.0)], false, a);
         }
         Fillet => {
             pen.l(4.0, 20.0, 4.0, 12.0);
@@ -795,9 +803,9 @@ fn paint_dimensions(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
     use Icon::*;
     match icon {
         DimAligned => {
-            // The linear dimension's figure turned 13° counter-clockwise, as an aligned
+            // The linear dimension's figure turned 28° counter-clockwise, as an aligned
             // dimension follows a slanted object.
-            let (sin, cos) = 13f32.to_radians().sin_cos();
+            let (sin, cos) = 28f32.to_radians().sin_cos();
             let r = |x: f32, y: f32| (12.0 + (x - 12.0) * cos + (y - 12.0) * sin, 12.0 - (x - 12.0) * sin + (y - 12.0) * cos);
             let line = |x1: f32, y1: f32, x2: f32, y2: f32, c: Color32| pen.poly(&[r(x1, y1), r(x2, y2)], false, c);
             let (y0, y1) = (9.0, 19.0);
@@ -821,7 +829,7 @@ fn paint_dimensions(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, _dim: boo
                     pen.l(12.0, y1, 12.0, 5.0);
                 }
                 QDim => pen.text(12.0, 15.0, "Q", 7.0, b),
-                _ => pen.text(12.0, 14.5, "1.5", 6.0, b),
+                _ => pen.l(5.5, 18.0, 18.5, 18.0),
             }
         }
         DimRadius => {

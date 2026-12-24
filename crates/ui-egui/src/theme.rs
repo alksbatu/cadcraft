@@ -214,17 +214,22 @@ impl Tokens {
     };
 
     /// The native AKSCad ribbon's slate tab strip, lighter panels and pale labels.
-    /// Canvas and command icon colours still follow the active theme.
+    /// Ribbon icon ink is paired with this surface in both drawing themes.
     pub fn ribbon() -> Tokens {
         Tokens {
-            chrome: Color32::from_rgb(68, 88, 107),
-            panel: Color32::from_rgb(86, 107, 125),
+            chrome: Color32::from_rgb(62, 82, 102),
+            panel: Color32::from_rgb(80, 100, 119),
             border: Color32::from_rgb(55, 73, 89),
             tab_active: Color32::from_rgb(48, 67, 83),
             control_hover: Color32::from_rgb(63, 84, 103),
             text: Color32::WHITE,
             text_dim: Color32::from_rgb(244, 248, 251),
             text_faint: Color32::from_rgb(210, 220, 228),
+            icon: Color32::from_rgb(237, 244, 249),
+            icon_accent: Color32::from_rgb(151, 221, 255),
+            icon_point: Color32::from_rgb(255, 215, 150),
+            icon_positive: Color32::from_rgb(167, 236, 192),
+            icon_remove: Color32::from_rgb(255, 185, 173),
             ..Self::get()
         }
     }
