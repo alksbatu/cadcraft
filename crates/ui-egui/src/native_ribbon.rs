@@ -4,7 +4,7 @@
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
-use super::{CommandButton, Picture, Tool, LAYERS, MANAGE, VIEW};
+use super::{object_snaps, CommandButton, Picture, Tool, LAYERS, MANAGE, VIEW};
 use crate::icons::{self, Icon};
 
 #[path = "ribbon_property_lists.rs"]
@@ -384,6 +384,8 @@ fn default_show_selectors() -> bool { true }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct RibbonPanel {
     id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    floating_origin: Option<[f32; 2]>,
     #[serde(default)]
     width: Option<f32>,
     title: String,
@@ -411,6 +413,9 @@ pub(super) struct RibbonPrefs {
     extended_home: bool,
     #[serde(default)]
     grouped_tabs: bool,
+    // A removed or moved panel must not be recreated on the next launch.
+    #[serde(default)]
+    snap_panel_installed: bool,
     #[serde(default)]
     workspace_width: Option<f32>,
     tabs: Vec<RibbonTab>,
@@ -448,7 +453,7 @@ impl Default for RibbonPrefs {
             let tab_id = id;
             let panels = panels.into_iter().map(|(title,tools,shared_tools)| {
                 id += 1;
-                RibbonPanel { width: None, id, title: title.into(), place: Place::Ribbon, shared_tools, family: Some(Family::from_title(title)), show_selectors: true, edit_requested: false, tools }
+                RibbonPanel { floating_origin: None, width: None, id, title: title.into(), place: Place::Ribbon, shared_tools, family: Some(Family::from_title(title)), show_selectors: true, edit_requested: false, tools }
             }).collect();
             RibbonTab { id: tab_id, title: title.into(), panels }
         };
@@ -465,9 +470,10 @@ impl Default for RibbonPrefs {
             tab("Manage", vec![("Drawing utilities",list(MANAGE),false)]),
             tab("My Tools", vec![("My Tools",Vec::new(),true)]),
         ];
-        let mut prefs = Self { grouped_tabs: false, workspace_width: None, extended_home: false, active: tabs[0].id, tabs, place: Place::Top, collapsed: false, icons_only: false, editor_open: false, selected_tab: 0, selected_panel: 0, reset_pending: false };
+        let mut prefs = Self { snap_panel_installed: false, grouped_tabs: false, workspace_width: None, extended_home: false, active: tabs[0].id, tabs, place: Place::Top, collapsed: false, icons_only: false, editor_open: false, selected_tab: 0, selected_panel: 0, reset_pending: false };
         prefs.upgrade_home();
         prefs.group_related_tabs();
+        prefs.install_snaps(object_snaps::Dock::Top);
         prefs
     }
 }
@@ -495,6 +501,36 @@ const GROUPS: &[Tool] = &[
 ];
 
 impl RibbonPrefs {
+    pub(super) fn snaps_installed(&self) -> bool {
+        self.snap_panel_installed
+    }
+
+    pub(super) fn install_snaps(&mut self, previous: object_snaps::Dock) {
+        if self.snap_panel_installed { return; }
+        let id = self.next_id();
+        let target = self.tabs.iter().position(|tab| tab.title == "View" && tab.panels.len() < MAX_PANELS)
+            .or_else(|| self.tabs.iter().position(|tab| tab.panels.len() < MAX_PANELS));
+        let Some(index) = target else { return };
+        use object_snaps::Dock;
+        let place = match previous {
+            Dock::Top => Place::Ribbon,
+            Dock::Bottom => Place::Bottom,
+            Dock::Left => Place::Left,
+            Dock::Right => Place::Right,
+            Dock::Floating => Place::Floating,
+            Dock::Hidden => Place::Hidden,
+        };
+        let tools = object_snaps::BUTTONS.iter().map(|&(mode, command)| RibbonTool {
+            button: CommandButton::new(cadcraft_engine::pointmod::snap_name(mode), command, Picture::Tool),
+            large: false, auto_icon: true,
+        }).collect();
+        self.tabs[index].panels.push(RibbonPanel {
+            id, floating_origin: None, width: None, title: "Object Snap".into(), place, shared_tools: false,
+            family: Some(Family::All), show_selectors: false, edit_requested: false, tools,
+        });
+        self.snap_panel_installed = true;
+    }
+
     // Recognize the original Home layout once. Preserve panel IDs, commands,
     // docking choices, renamed/custom tabs and all subsequent user edits.
     fn upgrade_home(&mut self) {
@@ -511,7 +547,7 @@ impl RibbonPrefs {
             let available: Vec<_> = items.iter().copied().filter(|t| super::known(t.1)).collect();
             if available.is_empty() { continue; }
             home.panels.push(RibbonPanel {
-                width: None, id: next, title: title.into(), place: Place::Ribbon,
+                floating_origin: None, width: None, id: next, title: title.into(), place: Place::Ribbon,
                 shared_tools: false, family: Some(Family::from_title(title)),
                 show_selectors: true, edit_requested: false, tools: list(&available),
             });
@@ -762,10 +798,47 @@ fn fitted_text(painter: &egui::Painter, rect: Rect, label: &str, color: egui::Co
     painter.with_clip_rect(rect).text(rect.center(),Align2::CENTER_CENTER,shortened,font,color);
 }
 
-fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, ready: bool, clicked: &mut Option<String>) {
+#[derive(Clone, Copy)]
+struct ToolState {
+    commands: bool,
+    points: bool,
+    selected_snap: Option<u32>,
+}
+
+impl ToolState {
+    fn read(app: &crate::CadApp) -> Self {
+        Self {
+            commands: super::can_start(app),
+            points: object_snaps::ready(app),
+            selected_snap: app.session.snap_override(),
+        }
+    }
+}
+
+fn snap_override(command: &str) -> Option<(u32, &'static str)> {
+    if !command.starts_with('_') { return None; }
+    object_snaps::BUTTONS.iter().copied().find(|(_, id)| command.eq_ignore_ascii_case(id))
+}
+
+fn activate_tool(app: &mut crate::CadApp, command: &str) {
+    if let Some((_, id)) = snap_override(command) {
+        object_snaps::choose(app, id);
+    } else {
+        super::activate(app, command);
+    }
+}
+
+fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, ready: ToolState, clicked: &mut Option<String>) {
     let item = &tool.button;
-    let tip = super::command_tip(&item.label,&item.command);
-    let enabled = ready && item.valid();
+    let snap = snap_override(item.command.trim());
+    let tip = if let Some((mode, id)) = snap {
+        let key = if mode == cadcraft_engine::snap::mode::END { "END".into() } else { id[1..].to_ascii_uppercase() };
+        format!("{} ({key}) · Next point only", item.label)
+    } else {
+        super::command_tip(&item.label, &item.command)
+    };
+    let enabled = item.valid() && if snap.is_some() { ready.points } else { ready.commands };
+    let selected = snap.map(|(mode, _)| ready.selected_snap == Some(mode));
     let mut cell = ui.new_child(egui::UiBuilder::new().id_salt(("ribbon_cell",index)).max_rect(rect));
     cell.set_clip_rect(ui.clip_rect().intersect(rect));
     cell.add_enabled_ui(enabled, |ui| {
@@ -782,7 +855,14 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
         } else {
             Rect::from_center_size(rect.center(),vec2(22.0,22.0))
         };
-        icons::paint_with_tokens(ui.painter(), icon_rect, tool.icon(), !enabled, t);
+        if let Some((mode, _)) = snap.filter(|_| tool.auto_icon) {
+            object_snaps::symbol(ui, icon_rect, mode, enabled, selected == Some(true), t);
+        } else {
+            icons::paint_with_tokens(ui.painter(), icon_rect, tool.icon(), !enabled, t);
+        }
+        if selected == Some(true) {
+            ui.painter().rect_stroke(rect.shrink(1.0), 3.0, egui::Stroke::new(1.5, t.icon_accent), egui::StrokeKind::Inside);
+        }
         if tool.large {
             let label_rect = Rect::from_min_max(pos2(rect.left()+2.0,rect.top()+47.0),pos2(rect.right()-2.0,rect.bottom()-3.0));
             let color = if enabled { t.text } else { t.text_faint };
@@ -795,7 +875,7 @@ fn ribbon_tool_at(ui: &mut Ui, rect: Rect, index: usize, tool: &RibbonTool, read
                 fitted_text(ui.painter(), label_rect, label, color);
             }
         }
-        icons::describe_control(ui,&response,&tip,None,false);
+        icons::describe_control(ui,&response,&tip,selected,false);
         if response.on_hover_text(&tip).clicked() && enabled {
             *clicked = Some(item.command.trim().to_owned());
         }
@@ -897,7 +977,18 @@ fn relocate(r: &mut RibbonPrefs, id: u32, target: DropTarget) {
         DropTarget::Edge(edge) => r.tabs[ti].panels[pi].place = edge,
         DropTarget::Float(_) => r.tabs[ti].panels[pi].place = Place::Floating,
         DropTarget::Ribbon(over) => {
-            let tab = &mut r.tabs[ti];
+            let target = over.and_then(|(neighbor, _)| r.tabs.iter().position(|t| t.panels.iter().any(|p| p.id == neighbor)))
+                .or_else(|| r.tabs.iter().position(|t| t.id == r.active))
+                .unwrap_or(ti);
+            let pi = if target == ti {
+                pi
+            } else {
+                if r.tabs[target].panels.len() >= MAX_PANELS { return; }
+                let moved = r.tabs[ti].panels.remove(pi);
+                r.tabs[target].panels.push(moved);
+                r.tabs[target].panels.len() - 1
+            };
+            let tab = &mut r.tabs[target];
             tab.panels[pi].place = Place::Ribbon;
             r.active = tab.id;
             r.collapsed = false;
@@ -1040,7 +1131,7 @@ fn workspace_panel(ui: &mut Ui, controls: &mut super::Controls, saved: &mut Opti
                     if defaults.inner.is_none() { controls.confirm = false; }
                 }
                 _ => {
-                    col.menu_button("Snap toolbar", |ui| super::object_snaps::menu(ui,&mut controls.snaps));
+                    if col.button("Ribbon panels…").clicked() { controls.edit = true; }
                     if col.add_enabled(ready,egui::Button::new("Snap settings…")).clicked() { controls.drafting = true; }
                     if col.button("All snaps on").clicked() { controls.all = true; }
                 }
@@ -1050,7 +1141,7 @@ fn workspace_panel(ui: &mut Ui, controls: &mut super::Controls, saved: &mut Opti
     });
 }
 
-fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
+fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: ToolState, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     ui.push_id(p.id, |ui| {
         let mut tools: Vec<RibbonTool> = if p.shared_tools {
             shared.iter().cloned().map(|button| RibbonTool { button, large: false, auto_icon: false }).collect()
@@ -1080,7 +1171,7 @@ fn panel(ui: &mut Ui, fit: Fit, p: &mut RibbonPanel, shared: &[CommandButton], c
         }
         if !kinds.is_empty() {
             let column = Rect::from_min_size(pos2(origin.x+body_width+PADDING,origin.y),vec2(selector_width,BODY_HEIGHT));
-            selector_column(ui,column,kinds,choices,ready,changed);
+            selector_column(ui,column,kinds,choices,ready.commands,changed);
         }
         if tools.is_empty() && kinds.is_empty() {
             fitted_text(&painter,Rect::from_min_max(rect.min,pos2(rect.right(),footer_y)),"Empty panel",t.text_dim);
@@ -1125,7 +1216,7 @@ fn display_choice(ui: &mut Ui, prefs: &mut RibbonPrefs) {
     });
 }
 
-fn ribbon_body(ui: &mut Ui, controls: &mut super::Controls, prefs: &mut RibbonPrefs, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: bool, vertical: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
+fn ribbon_body(ui: &mut Ui, controls: &mut super::Controls, prefs: &mut RibbonPrefs, shared: &[CommandButton], choices: DrawingChoices<'_>, ready: ToolState, vertical: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     // Keep the tab strip and controls on a single line. Reserve the right
     // edge for the controls so tabs can scroll without hiding the menu.
     let width = ui.available_width();
@@ -1188,7 +1279,7 @@ fn ribbon_body(ui: &mut Ui, controls: &mut super::Controls, prefs: &mut RibbonPr
         egui::ScrollArea::horizontal().id_salt(("ribbon_horizontal_body", tab.id)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = PANEL_GAP;
-                if view { workspace_panel(ui,controls,saved,ready); }
+                if view { workspace_panel(ui,controls,saved,ready.commands); }
                 for p in tab.panels.iter_mut().filter(|p| p.place == Place::Ribbon) { panel(ui,fit,p,shared,choices,ready,clicked,changed); }
             });
         });
@@ -1218,7 +1309,7 @@ const SIDE_WIDTH: f32 = 38.0;
 // Detached side panels act as toolbars, with one icon per row. Keep
 // selectors in the panel menu so they cannot widen the drawing gutter.
 fn side_panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choices: DrawingChoices<'_>,
-              ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
+              ready: ToolState, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     ui.push_id(p.id, |ui| {
         let vertical = ui.layout().is_vertical();
         let size = if vertical { vec2(30.0, 14.0) } else { vec2(14.0, 28.0) };
@@ -1232,7 +1323,7 @@ fn side_panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choice
                     let current = kind.current(d);
                     ui.menu_button(format!("{} · {}", kind.label(), current), |ui| {
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                            ui.add_enabled_ui(ready, |ui| {
+                            ui.add_enabled_ui(ready.commands, |ui| {
                                 property_lists::menu(ui, kind, d, &current, changed);
                             });
                         });
@@ -1258,7 +1349,7 @@ fn side_panel(ui: &mut Ui, p: &mut RibbonPanel, shared: &[CommandButton], choice
 }
 
 fn icon_strip(ui: &mut Ui, controls: &mut super::Controls, edge: Place, r: &mut RibbonPrefs, shared: &[CommandButton],
-              choices: DrawingChoices<'_>, ready: bool, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
+              choices: DrawingChoices<'_>, ready: ToolState, clicked: &mut Option<String>, changed: &mut Option<SelectorChange>) {
     let mut contents = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing = vec2(1.0, 1.0);
         ui.menu_button("☰", |ui| {
@@ -1295,7 +1386,7 @@ fn icon_strip(ui: &mut Ui, controls: &mut super::Controls, edge: Place, r: &mut 
 
 /// The ribbon and detached edge-docked panels are native widgets in the main window.
 pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
-    let ready = super::can_start(app);
+    let ready = ToolState::read(app);
     let choices = drawing_choices(&app.session, app.ui.start_tab);
     let mut changed = None;
     let mut controls = super::Controls::read(app);
@@ -1351,11 +1442,11 @@ pub(super) fn docked(app: &mut crate::CadApp, ui: &mut Ui) {
     }
     controls.commit(app);
     if let Some(change) = changed { change.apply(app); }
-    else if let Some(command) = clicked { super::activate(app, &command); }
+    else if let Some(command) = clicked { activate_tool(app, &command); }
 }
 
 pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
-    let ready = super::can_start(app);
+    let ready = ToolState::read(app);
     let choices = drawing_choices(&app.session, app.ui.start_tab);
     let mut changed = None;
     let mut controls = super::Controls::read(app);
@@ -1376,20 +1467,27 @@ pub(super) fn floating(app: &mut crate::CadApp, ctx: &egui::Context) {
         let mut open = true;
         let key = egui::Id::new(("cc-float-origin",p.id));
         let mut window = egui::Window::new(p.title.clone()).frame(egui::Frame::window(&ctx.global_style()).fill(crate::theme::Tokens::ribbon().chrome)).id(egui::Id::new(("cc_floating_ribbon_panel",p.id)));
+        if let Some([x, y]) = p.floating_origin {
+            window = window.default_pos(pos2(x, y));
+        }
         if let Some(pos) = ctx.data_mut(|d| d.get_temp::<egui::Pos2>(key)) {
             ctx.data_mut(|d| d.remove::<egui::Pos2>(key));
             window = window.current_pos(pos);
         }
-        window.open(&mut open).resizable(true).show(ctx, |ui| {
+        let shown = window.open(&mut open).resizable(true).show(ctx, |ui| {
                 ribbon_visuals(ui);
                 egui::ScrollArea::both().show(ui, |ui| panel(ui,Fit::default(),p,shared,choices,ready,&mut clicked,&mut changed));
             });
+        if let Some(shown) = shown {
+            let origin = shown.response.rect.min;
+            p.floating_origin = Some([origin.x, origin.y]);
+        }
         if !open { p.place = Place::Ribbon; }
     }
     finish_drag(ctx, ribbon);
     controls.commit(app);
     if let Some(change) = changed { change.apply(app); }
-    else if let Some(command) = clicked { super::activate(app, &command); }
+    else if let Some(command) = clicked { activate_tool(app, &command); }
 }
 
 fn order_controls(ui: &mut Ui, i: usize, len: usize) -> Option<usize> {
@@ -1477,7 +1575,7 @@ fn edit_layout(ui: &mut Ui, r: &mut RibbonPrefs) {
     });
     ui.separator();
     if ui.add_enabled(t.panels.len() < MAX_PANELS, egui::Button::new("Add panel")).clicked() {
-        t.panels.push(RibbonPanel { width:None,id:next,title:"New panel".into(),place:Place::Ribbon,shared_tools:false,family:Some(Family::All),show_selectors:true,edit_requested:false,tools:Vec::new() });
+        t.panels.push(RibbonPanel { floating_origin: None, width:None,id:next,title:"New panel".into(),place:Place::Ribbon,shared_tools:false,family:Some(Family::All),show_selectors:true,edit_requested:false,tools:Vec::new() });
         r.selected_panel = t.panels.len()-1;
     }
     if t.panels.is_empty() { return; }
@@ -1586,6 +1684,50 @@ pub(super) fn editor(app: &mut crate::CadApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snap_panel_moves_across_tabs_and_migrates_only_once() {
+        let mut prefs = RibbonPrefs::default();
+        let tab = prefs.tabs.iter().position(|tab| tab.title == "View").unwrap();
+        let index = prefs.tabs[tab].panels.iter().position(|p| p.title == "Object Snap").unwrap();
+        prefs.tabs[tab].panels.remove(index);
+        prefs.snap_panel_installed = false;
+        prefs.install_snaps(object_snaps::Dock::Hidden);
+        let panel = prefs.tabs[tab].panels.last().unwrap();
+        assert_eq!(panel.place, Place::Hidden);
+        assert_eq!(panel.tools.len(), object_snaps::BUTTONS.len());
+        let id = panel.id;
+        let neighbor = prefs.tabs[0].panels[0].id;
+        relocate(&mut prefs, id, DropTarget::Ribbon(Some((neighbor, true))));
+        assert_eq!(prefs.tabs[0].panels[1].id, id);
+        assert_eq!(prefs.tabs[0].panels[1].place, Place::Ribbon);
+        relocate(&mut prefs, id, DropTarget::Float(pos2(250.0, 160.0)));
+        prefs.tabs[0].panels[1].floating_origin = Some([200.0, 100.0]);
+        let mut restored: RibbonPrefs = serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        restored.sanitize();
+        restored.install_snaps(object_snaps::Dock::Top);
+        let panel = &restored.tabs[0].panels[1];
+        assert_eq!(panel.place, Place::Floating);
+        assert_eq!(panel.floating_origin, Some([200.0, 100.0]));
+        assert_eq!(restored.tabs.iter().flat_map(|t| &t.panels).filter(|p| p.title == "Object Snap").count(), 1);
+    }
+
+    #[test]
+    fn ribbon_snaps_answer_a_point_prompt_only() {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let old = app.session.settings.osmode;
+        activate_tool(&mut app, "_endp");
+        assert!(!app.session.prompting());
+        app.start("line");
+        assert!(ToolState::read(&app).points);
+        for &(mode, id) in object_snaps::BUTTONS {
+            activate_tool(&mut app, id);
+            assert_eq!(ToolState::read(&app).selected_snap, Some(mode));
+        }
+        app.session.cmdline("0,0").unwrap();
+        assert_eq!(app.session.snap_override(), None);
+        assert_eq!(app.session.settings.osmode, old);
+    }
+
     #[test]
     fn drop_zones_distinguish_edges_ribbon_and_canvas() {
         let screen = Rect::from_min_size(pos2(0.0,0.0),vec2(1900.0,1000.0));

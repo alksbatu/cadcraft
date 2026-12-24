@@ -203,6 +203,7 @@ impl Preferences {
         prefs.buttons.truncate(MAX_BUTTONS);
         prefs.editor_open = false;
         prefs.ribbon.sanitize();
+        prefs.ribbon.install_snaps(prefs.snaps);
         if value.get("ribbon").is_none() { prefs.ribbon.migrate(prefs.tab.label()); }
         prefs
     }
@@ -476,7 +477,9 @@ impl Controls {
     fn settings(&mut self, ui: &mut Ui) {
         theme_choices(ui, &mut self.theme);
         ui.checkbox(&mut self.axes, "Show X/Y axes");
-        ui.menu_button("Object Snap toolbar", |ui| object_snaps::menu(ui, &mut self.snaps));
+        if self.mode != Mode::Ribbon {
+            ui.menu_button("Object Snap toolbar", |ui| object_snaps::menu(ui, &mut self.snaps));
+        }
         if ui.button("Drafting Settings…").clicked() { self.drafting = true; ui.close(); }
     }
     fn defaults(&mut self, ui: &mut Ui) {
@@ -523,8 +526,13 @@ pub fn bottom(app: &mut CadApp, ui: &mut Ui) {
     controls.commit(app);
 }
 
+fn standalone_snaps(app: &CadApp) -> bool {
+    let prefs = &app.ui.native_workspaces;
+    prefs.mode != Mode::Ribbon || !prefs.ribbon.snaps_installed()
+}
+
 pub fn above_tabs(app: &mut CadApp, ui: &mut Ui) {
-    if app.ui.native_workspaces.snaps == object_snaps::Dock::Top {
+    if standalone_snaps(app) && app.ui.native_workspaces.snaps == object_snaps::Dock::Top {
         object_snaps::docked(app,ui);
     }
 }
@@ -569,7 +577,7 @@ pub fn top(app: &mut CadApp, ui: &mut Ui) {
 }
 
 pub fn sides(app: &mut CadApp, ui: &mut Ui) {
-    if app.ui.native_workspaces.snaps != object_snaps::Dock::Top {
+    if standalone_snaps(app) && app.ui.native_workspaces.snaps != object_snaps::Dock::Top {
         object_snaps::docked(app,ui);
     }
     if app.ui.native_workspaces.mode != Mode::Classic || app.ui.start_tab || app.session.docs.is_empty() {
@@ -614,7 +622,7 @@ pub fn sides(app: &mut CadApp, ui: &mut Ui) {
 /// Restoring settings never runs a command or loads a LISP file.
 pub fn editor(app: &mut CadApp, ctx: &egui::Context) {
     if app.ui.native_workspaces.mode == Mode::Ribbon { native_ribbon::floating(app,ctx); }
-    object_snaps::floating(app,ctx);
+    if standalone_snaps(app) { object_snaps::floating(app,ctx); }
     native_ribbon::editor(app,ctx);
     if !app.ui.native_workspaces.editor_open {
         return;

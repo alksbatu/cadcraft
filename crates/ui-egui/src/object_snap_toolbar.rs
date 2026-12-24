@@ -11,7 +11,7 @@ pub(super) enum Dock {
     Left, #[default] Right, Top, Bottom, Floating, Hidden,
 }
 
-const BUTTONS: &[(u32, &str)] = &[
+pub(super) const BUTTONS: &[(u32, &str)] = &[
     (mode::END, "_endp"), (mode::MID, "_mid"), (mode::INT, "_int"),
     (mode::APP, "_app"), (mode::EXT, "_ext"), (mode::CEN, "_cen"),
     (mode::GCEN, "_gcen"), (mode::QUA, "_qua"), (mode::TAN, "_tan"),
@@ -29,22 +29,21 @@ pub(super) fn menu(ui: &mut Ui, dock: &mut Dock) {
     }
 }
 
-fn ready(app: &CadApp) -> bool {
+pub(super) fn ready(app: &CadApp) -> bool {
     !app.ui.start_tab && !app.shows_modal() && app.cmd.buffer.is_empty()
         && !app.ui.native_workspaces.editor_open && !app.ui.native_workspaces.ribbon.editor_open
         && app.ui.dialog.is_none() && app.pending_pick.is_none()
         && app.session.current_prompt().is_some_and(|p| pointmod::accepts(&p))
 }
 
-fn choose(app: &mut CadApp, id: &str) {
+pub(super) fn choose(app: &mut CadApp, id: &str) {
     if ready(app) && BUTTONS.iter().any(|&(_, word)| id == word) {
         crate::context_menu::choose_snap(app, id);
     }
 }
 
 // Draw the geometrical snap markers directly at the current display scale.
-fn symbol(ui: &Ui, r: Rect, m: u32, enabled: bool, active: bool) {
-    let t = Tokens::get();
+pub(super) fn symbol(ui: &Ui, r: Rect, m: u32, enabled: bool, active: bool, t: Tokens) {
     let pen = ui.painter();
     let c = r.center();
     let at = |x, y| c + vec2(x, y);
@@ -142,7 +141,7 @@ fn row(ui: &mut Ui, app: &mut CadApp, vertical: bool) {
         let marker = if vertical { r } else {
             Rect::from_center_size(pos2(r.center().x,r.top()+12.),vec2(24.,24.))
         };
-        symbol(ui,marker,m,enabled,active);
+        symbol(ui,marker,m,enabled,active,t);
         let name = pointmod::snap_name(m);
         let key = if m == mode::END { "END".to_owned() } else { id.trim_start_matches('_').to_ascii_uppercase() };
         if !vertical {
